@@ -167,7 +167,8 @@ namespace ApproachAutopilot
                 "  wog " + wheels.Grounded + "/" + wheels.Count +
                 "  brk " + (v.ActionGroups[KSPActionGroup.Brakes] ? "1" : "0") +
                 (apr != null && apr.state == ApproachController.ApproachState.Flare ? "  vscmd " + apr.desired_vspeed.ToString("0.00") : "") +
-                (apr != null && apr.state == ApproachController.ApproachState.Touchdown ? "  thref " + apr.GroundPitchRef.ToString("+0.0;-0.0") : "");
+                (apr != null && apr.state == ApproachController.ApproachState.Touchdown ? "  thref " + apr.GroundPitchRef.ToString("+0.0;-0.0") +
+                    "  ff " + apr.GroundFeedforward.ToString("+0.00;-0.00") : "");
         }
 
         /// <summary>Pitch angle of attack in degrees, measured as AtmosphereAutopilot does (nose = transform up, belly = forward).</summary>
