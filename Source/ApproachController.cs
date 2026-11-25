@@ -169,7 +169,9 @@ namespace ApproachAutopilot
             steering = true;
             ground.Reset();
             retard = false;
+            throttle_owned = false;
             bounced = false;
+            bounce_ramp = false;
             landed_contact = false;
             pitch_limit_time = 0.0;
             pitch_limit_warned = false;
@@ -179,6 +181,7 @@ namespace ApproachAutopilot
         {
             if (!steering)
                 return;
+            LeaveThrottle();
             dir_c.Deactivate();
             thrust_c.Deactivate();
             imodel.Deactivate();
@@ -314,7 +317,11 @@ namespace ApproachAutopilot
         [GlobalSerializable("bounce_height")]
         public double bounce_height = 3.0;          // m, a bounce above this is flown again
 
-        // Go-around: a bounce higher than go_around_bounce is not flared again, APR climbs away.
+        [GlobalSerializable("bounce_push")]
+        public double bounce_push = 3.0;            // m/s2, how fast the commanded V/S comes down after a bounce
+
+        // Go-around: a bounce higher than go_around_bounce is not flared again, APR climbs away. With the
+        // go-around off the same height gives the throttle back to the speed control; below it, idle.
         [VesselSerializable("go_around")]
         public bool go_around = true;
 
@@ -619,6 +626,20 @@ namespace ApproachAutopilot
         bool retard;
         double retard_from, retard_elapsed;
         float last_throttle;                // last throttle APR commanded
+        bool throttle_owned;                // APR wrote the throttle on the last frame it flew
+
+        /// <summary>
+        /// Leaving the seat: AA only overrides the throttle frame by frame, so the pilot's lever is still where
+        /// it was before the approach. It is moved to the last throttle APR commanded.
+        /// </summary>
+        void LeaveThrottle()
+        {
+            if (!throttle_owned || vessel != FlightGlobals.ActiveVessel || FlightInputHandler.state == null)
+                return;
+            throttle_owned = false;
+            FlightInputHandler.state.mainThrottle = Mathf.Clamp01(last_throttle);
+            Debug.Log(Tag + "throttle lever left at " + (last_throttle * 100.0f).ToString("0") + "%");
+        }
 
         /// <summary>RETARD: throttle to idle, in RetardTime or at once (on the ground). Only when APR flies the throttle.</summary>
         void StartRetard(bool at_once)
@@ -657,6 +678,8 @@ namespace ApproachAutopilot
         double other_time;          // s landed on something that is not a wheel
         bool light_bounce;
         bool bounced;               // left the runway again after a wheel contact, on this approach
+        bool bounce_ramp;           // after a bounce: the commanded V/S comes down from the bounce's own at bounce_push
+        double bounce_vs;           // m/s, that command
         string handover_message = "";
 
         void UpdateState()
@@ -778,6 +801,12 @@ namespace ApproachAutopilot
                 // antenna its angle grows large while the vertical error stays small
                 case ApproachState.Final:
                 case ApproachState.Flare:
+                    if (bounced && retard && !go_around && gear_above > Math.Max(go_around_bounce, FlareHeight()))
+                    {
+                        // too high to wait at idle and no go-around: back on speed until the flare starts again
+                        retard = false;
+                        Debug.Log(Tag + "bounce above " + go_around_bounce.ToString("0.#") + " m, retard cancelled");
+                    }
                     if (bounced && autoland && go_around && gear_above > go_around_bounce)
                         StartGoAround("bounced to " + gear_above.ToString("0") + " m");
                     else if (loc > 3.0 * loc_capture_deg)
@@ -825,12 +854,15 @@ namespace ApproachAutopilot
                         StartGoAround("bouncing to " + apex.ToString("0") + " m");
                         break;
                     }
-                    state = resume_state;
-                    if (retard && gear_above > FlareHeight())
-                        retard = false;     // back on speed until the flare starts again
+                    // below the decision height a bounce is always flared, Navy style too: chasing the
+                    // glideslope again from a few metres would dive at the runway
+                    bool below_dh = resume_state == ApproachState.Final || resume_state == ApproachState.Flare;
+                    state = autoland && below_dh ? ApproachState.Flare : resume_state;
+                    bounce_ramp = state == ApproachState.Flare;
+                    bounce_vs = vessel.verticalSpeed;
                     MessageManager.post_status_message("APR: bounce");
                     Debug.Log(Tag + "bounce: airborne " + air_time.ToString("0.00") + " s, gear above " + gear_above.ToString("0.0") +
-                        " m, V/S " + vessel.verticalSpeed.ToString("0.00") + " m/s, back to " + state + (retard ? "" : ", retard cancelled"));
+                        " m, V/S " + vessel.verticalSpeed.ToString("0.00") + " m/s, back to " + state + (retard ? ", throttle stays idle" : ""));
                     break;
 
                 case ApproachState.GoAround:
@@ -949,7 +981,12 @@ namespace ApproachAutopilot
         void GroundControl(FlightCtrlState cntrl)
         {
             if (retard)
+            {
                 cntrl.mainThrottle = last_throttle = RetardThrottle();
+                throttle_owned = true;
+            }
+            else if (throttle_owned)
+                cntrl.mainThrottle = last_throttle;     // no RETARD (autoland off): the approach throttle stays
             ground.kp = ground_kp;
             ground.kd = ground_kd;
             ground.ki = ground_ki;
@@ -974,6 +1011,7 @@ namespace ApproachAutopilot
         }
 
         internal double GroundPitchRef { get { return ground.PitchRef; } }
+        internal double GroundFeedforward { get { return ground.Feedforward; } }
         internal bool OnWheels { get { return on_wheels; } }
 
         /// <summary>
@@ -984,7 +1022,10 @@ namespace ApproachAutopilot
         void Steer(FlightCtrlState cntrl)
         {
             if (state == ApproachState.GoAround)
+            {
                 cntrl.mainThrottle = last_throttle = 1.0f;     // whoever had the throttle on the approach
+                throttle_owned = true;
+            }
             else if (apr_speed_control)
             {
                 if (retard)
@@ -992,7 +1033,10 @@ namespace ApproachAutopilot
                 else
                     ApplySpeed(cntrl);
                 last_throttle = cntrl.mainThrottle;
+                throttle_owned = true;
             }
+            else
+                throttle_owned = false;
             bool below_minimums = state == ApproachState.Final || state == ApproachState.Flare || state == ApproachState.GoAround;
 
             Vector3d planet2ves = vessel.ReferenceTransform.position - vessel.mainBody.position;
@@ -1030,6 +1074,20 @@ namespace ApproachAutopilot
                 }
                 else
                     vert_acc_mag = -vz / tau + flare_gain * (desired_vspeed - vz);
+                if (bounce_ramp)
+                {
+                    // the Director pushes as hard as the path error is wide: the command starts from the
+                    // bounce's own V/S and comes down at bounce_push until it meets the flare law
+                    double push = Math.Max(bounce_push, 0.5);
+                    bounce_vs -= push * TimeWarp.fixedDeltaTime;
+                    if (bounce_vs <= desired_vspeed)
+                        bounce_ramp = false;
+                    else
+                    {
+                        desired_vspeed = bounce_vs;
+                        vert_acc_mag = -push + flare_gain * (desired_vspeed - vz);
+                    }
+                }
             }
             else if (state == ApproachState.GoAround)
             {
@@ -1071,8 +1129,10 @@ namespace ApproachAutopilot
             dir_c.ApplyControl(cntrl, desired_velocity, level_acc + vert_acc);
             dir_c.strength = old_strength;
             WatchPitchAuthority(cntrl);
-            ground.RecordFlight(cntrl, Authority(imodel.pitch_rot_model, imodel.pitch_rot_model_undelayed, 1),
-                Authority(imodel.roll_rot_model, imodel.roll_rot_model_undelayed, 0), imodel.dyn_pressure);
+            // not while skids or the belly already rub the runway: that is no flight command
+            if (!vessel.LandedOrSplashed)
+                ground.RecordFlight(cntrl, Authority(imodel.pitch_rot_model, imodel.pitch_rot_model_undelayed, 1),
+                    Authority(imodel.roll_rot_model, imodel.roll_rot_model_undelayed, 0), imodel.dyn_pressure);
         }
 
         const double GoAroundClimbDeg = 6.0;    // climb angle of the go-around at the approach speed or faster

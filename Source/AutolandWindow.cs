@@ -66,11 +66,9 @@ namespace ApproachAutopilot
                 GUILayout.Label("  RETARD needs APR speed control", GUIStyles.labelStyleLeft);
             ApproachController.DrawNumber("derotation rate (deg/s)", ref apr.derotation_rate, "G3");
             apr.go_around = GUILayout.Toggle(apr.go_around, apr.go_around ? "High bounce: go around" : "High bounce: flare again", GUIStyles.toggleButtonStyle);
+            ApproachController.DrawNumber(apr.go_around ? "go around above (m)" : "throttle back above (m)", ref apr.go_around_bounce, "G3");
             if (apr.go_around)
-            {
-                ApproachController.DrawNumber("go around above (m)", ref apr.go_around_bounce, "G3");
                 ApproachController.DrawNumber("climb to (m above rwy)", ref apr.go_around_height, "G4");
-            }
 
             GUILayout.Space(6.0f);
             RunwayInfo rwy = NavBridge.SelectedRunway;
@@ -119,6 +117,7 @@ namespace ApproachAutopilot
                 ApproachController.DrawNumber("flare height max (m)", ref apr.flare_h_max, "G3");
                 ApproachController.DrawNumber("touchdown confirm (s)", ref apr.touchdown_confirm, "G3");
                 ApproachController.DrawNumber("bounce height (m)", ref apr.bounce_height, "G3");
+                ApproachController.DrawNumber("bounce push (m/s2)", ref apr.bounce_push, "G3");
                 ApproachController.DrawNumber("ground pitch gain (1/s2)", ref apr.ground_kp, "G3");
                 ApproachController.DrawNumber("ground damping (1/s)", ref apr.ground_kd, "G3");
                 ApproachController.DrawNumber("ground integral (1/s3)", ref apr.ground_ki, "G3");
