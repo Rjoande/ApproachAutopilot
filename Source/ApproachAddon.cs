@@ -8,8 +8,9 @@ namespace ApproachAutopilot
     /// <summary>
     /// Per-frame flight addon for the Approach controller of the active vessel. AtmosphereAutopilot
     /// updates only the controller in the seat, while an armed APR watches for capture from the
-    /// background and its hotkey must work whatever autopilot is flying. It also measures the gear
-    /// height and the ground pitch at launch, when AA may not have created the controller yet.
+    /// background and its hotkeys must work whatever autopilot is flying. It also measures the gear
+    /// height and the ground pitch at launch, when AA may not have created the controller yet, and
+    /// gives the ground assist its turn after AA has written the controls of the active vessel.
     /// </summary>
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public class ApproachAddon : MonoBehaviour
@@ -28,6 +29,7 @@ namespace ApproachAutopilot
             global::AtmosphereAutopilot.AtmosphereAutopilot aa = global::AtmosphereAutopilot.AtmosphereAutopilot.Instance;
             if (v == null || aa == null)
                 return;
+            Hook(v);
             WatchLaunch(v);
             ApproachController apr = GetController(aa.getVesselModules(v));
             if (apr == null)
@@ -44,13 +46,63 @@ namespace ApproachAutopilot
             else if (apr.bounce_pending)
                 apr.Bounce();
 
-            KeyCode key = ApproachController.apr_arm_key;
-            if (key == KeyCode.None || !Input.GetKeyDown(key))
-                return;
             if (FlightDriver.Pause || !InputLockManager.IsUnlocked(ControlTypes.KEYBOARDINPUT))
                 return;
-            apr.Armed = !apr.Armed;
-            Debug.Log(Tag + "APR hotkey fired (" + key + "), armed = " + apr.Armed);
+            if (Pressed(ApproachController.apr_arm_key))
+            {
+                apr.Armed = !apr.Armed;
+                Debug.Log(Tag + "APR hotkey fired (" + ApproachController.apr_arm_key + "), armed = " + apr.Armed);
+            }
+            if (Pressed(ApproachController.gnd_assist_key))
+            {
+                apr.GroundAssist = !apr.GroundAssist;
+                Debug.Log(Tag + "GND assist hotkey fired (" + ApproachController.gnd_assist_key + "), on = " + apr.GroundAssist);
+            }
+            if (Pressed(ApproachController.gnd_track_key))
+            {
+                Debug.Log(Tag + "GND track hotkey fired (" + ApproachController.gnd_track_key + ")");
+                apr.GroundTrackHere();
+            }
+        }
+
+        static bool Pressed(KeyCode key) { return key != KeyCode.None && Input.GetKeyDown(key); }
+
+        // The ground assist writes the controls last, in the vessel's fly-by-wire callback: AA has already
+        // had its turn there, and on the ground has left them to the pilot.
+        Vessel hooked;
+
+        void Hook(Vessel v)
+        {
+            if (v == hooked)
+                return;
+            Unhook();
+            hooked = v;
+            hooked.OnFlyByWire += GroundAssistControl;
+            Autobrake.Sanitize(v);
+        }
+
+        void Unhook()
+        {
+            if (hooked != null)
+            {
+                hooked.OnFlyByWire -= GroundAssistControl;
+                // the ground assist only runs for the active vessel: it must not leave its brakes on
+                global::AtmosphereAutopilot.AtmosphereAutopilot aa = global::AtmosphereAutopilot.AtmosphereAutopilot.Instance;
+                ApproachController apr = aa != null ? GetController(aa.getVesselModules(hooked)) : null;
+                if (apr != null)
+                    apr.gnd.VesselLeft();
+            }
+            hooked = null;
+        }
+
+        void GroundAssistControl(FlightCtrlState cntrl)
+        {
+            global::AtmosphereAutopilot.AtmosphereAutopilot aa = global::AtmosphereAutopilot.AtmosphereAutopilot.Instance;
+            if (hooked == null || aa == null)
+                return;
+            ApproachController apr = GetController(aa.getVesselModules(hooked));
+            if (apr != null)
+                apr.gnd.Update(cntrl);
         }
 
         readonly TouchdownTelemetry telemetry = new TouchdownTelemetry();
@@ -66,6 +118,7 @@ namespace ApproachAutopilot
         {
             GameEvents.onHideUI.Remove(OnHideUI);
             GameEvents.onShowUI.Remove(OnShowUI);
+            Unhook();
         }
 
         void OnHideUI() { ui_hidden = true; }
@@ -124,7 +177,26 @@ namespace ApproachAutopilot
             launch_pitch[v.id] = ApproachController.PitchOf(v);
             Debug.Log(Tag + "at launch: gear height " + h.ToString("0.00") + " m, ground pitch " +
                 launch_pitch[v.id].ToString("+0.0;-0.0") + " deg (" + v.vesselName + ")");
+
+            // where it stands and on what: gear layout, slope of the ground, runway under the wheels
+            launch_wheels.Update(v);
+            double heading = ApproachController.HeadingOf(v);
+            double slope, cross_slope;
+            ApproachController.GroundSlope(v, out slope, out cross_slope);
+            RunwayTrack runway = RunwayTrack.Recognize(v, heading);
+            string where = "not on a known runway";
+            if (runway != null)
+            {
+                double xtk, along, course;
+                runway.Measure(v, out xtk, out along, out course);
+                where = "on runway " + runway.name + ", " + xtk.ToString("+0.0;-0.0") + " m off the axis, heading " +
+                    ApproachController.Wrap180(heading - course).ToString("+0.0;-0.0") + " deg off";
+            }
+            Debug.Log(Tag + "at launch: " + launch_wheels.Layout() + "; ground slope " + slope.ToString("+0.0;-0.0") + " deg ahead, " +
+                cross_slope.ToString("+0.0;-0.0") + " deg across; heading " + heading.ToString("000") + ", " + where);
         }
+
+        readonly WheelContact launch_wheels = new WheelContact();
 
         static ApproachController GetController(Dictionary<Type, AutopilotModule> modules)
         {

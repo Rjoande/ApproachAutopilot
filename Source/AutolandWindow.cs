@@ -6,8 +6,8 @@ namespace ApproachAutopilot
 {
     /// <summary>
     /// Autoland settings, opened from the Approach window: flare (Air Force style) or none (Navy style),
-    /// RETARD idle, flare tuning, derotation rate, and the gear height and ground pitch measured when
-    /// parked. Drawn by ApproachController after its own window; everything is stored on the controller.
+    /// RETARD idle, flare tuning, derotation rate, rollout with its autobrake, and the gear height and
+    /// ground pitch measured when parked. Drawn by ApproachController after its own window; everything is stored on the controller.
     /// </summary>
     internal sealed class AutolandWindow
     {
@@ -20,7 +20,7 @@ namespace ApproachAutopilot
         Rect window = new Rect(0.0f, 0.0f, Width, 100.0f);
         bool placed;
         public bool shown;
-        bool show_advanced, shrink;
+        bool show_advanced, shrink, had_brake;
 
         public AutolandWindow(ApproachController controller) { apr = controller; }
 
@@ -65,6 +65,20 @@ namespace ApproachAutopilot
             if (!apr.apr_speed_control)
                 GUILayout.Label("  RETARD needs APR speed control", GUIStyles.labelStyleLeft);
             ApproachController.DrawNumber("derotation rate (deg/s)", ref apr.derotation_rate, "G3");
+            bool rollout = apr.rollout;
+            apr.rollout = GUILayout.Toggle(apr.rollout, apr.rollout ? "Rollout: on (runway axis, autobrake)" :
+                "Rollout: off (hand-over at nose down)", GUIStyles.toggleButtonStyle);
+            if (apr.rollout)
+            {
+                ApproachController.DrawNumber("autobrake (m/s2), 0 = off", ref apr.autobrake_decel, "G3");
+                ApproachController.DrawNumber("off the runway (m/s2)", ref apr.autobrake_rto_decel, "G3");
+                bool stop = apr.rollout_full_stop && apr.autobrake_decel > 0.0;
+                apr.rollout_full_stop = GUILayout.Toggle(apr.rollout_full_stop, stop ? "Rollout ends: full stop, parking brake" :
+                    apr.rollout_full_stop ? "Rollout ends: at " + apr.taxi_speed.ToString("0") + " m/s (full stop needs the autobrake)" :
+                    "Rollout ends: hand-over at " + apr.taxi_speed.ToString("0") + " m/s", GUIStyles.toggleButtonStyle);
+            }
+            else if (rollout)
+                shrink = true;
             apr.go_around = GUILayout.Toggle(apr.go_around, apr.go_around ? "High bounce: go around" : "High bounce: flare again", GUIStyles.toggleButtonStyle);
             ApproachController.DrawNumber(apr.go_around ? "go around above (m)" : "throttle back above (m)", ref apr.go_around_bounce, "G3");
             if (apr.go_around)
@@ -106,6 +120,10 @@ namespace ApproachAutopilot
 
             GUILayout.Space(6.0f);
             GUILayout.Label(StatusText(v), GUIStyles.labelStyleLeft);
+            bool brake = apr.state == ApproachController.ApproachState.Rollout && apr.brakes.Active;
+            if (had_brake && !brake)
+                shrink = true;
+            had_brake = brake;
 
             bool was_advanced = show_advanced;
             show_advanced = GUILayout.Toggle(show_advanced, "Advanced", GUIStyles.toggleButtonStyle);
@@ -121,6 +139,14 @@ namespace ApproachAutopilot
                 ApproachController.DrawNumber("ground pitch gain (1/s2)", ref apr.ground_kp, "G3");
                 ApproachController.DrawNumber("ground damping (1/s)", ref apr.ground_kd, "G3");
                 ApproachController.DrawNumber("ground integral (1/s3)", ref apr.ground_ki, "G3");
+                ApproachController.DrawNumber("pitch damping margin", ref apr.ground_damp_margin, "G3");
+                ApproachController.DrawNumber("runway excursion (m)", ref apr.rollout_xtrack_max, "G3");
+                ApproachController.DrawNumber("brake gain (1/s per m/s2)", ref apr.brake_gain, "G3");
+                ApproachController.DrawNumber("brake group pulse (s)", ref apr.brake_pulse, "G3");
+                ApproachController.DrawNumber("brakes off: nose below (deg)", ref apr.brake_nose_margin, "G3");
+                ApproachController.DrawNumber("brakes off: heading error (deg)", ref apr.brake_yaw_error, "G3");
+                ApproachController.DrawNumber("brakes off: yaw rate (deg/s)", ref apr.brake_yaw_rate, "G3");
+                ApproachController.DrawNumber("wheels straight below (m/s)", ref apr.stop_steer_speed, "G3");
             }
             else if (was_advanced)
                 shrink = true;
@@ -130,6 +156,9 @@ namespace ApproachAutopilot
 
         string StatusText(Vessel v)
         {
+            if (apr.state == ApproachController.ApproachState.Rollout)
+                return "rollout: xtk " + apr.LateralCrossTrack.ToString("+0.0;-0.0") + " m   hdg " + apr.LateralHeadingError.ToString("+0.0;-0.0") + " deg" +
+                    (apr.brakes.Active ? "\n" + apr.brakes.Text() : "");
             if (apr.state == ApproachController.ApproachState.Touchdown)
                 return apr.GroundText();
             if (v.LandedOrSplashed)

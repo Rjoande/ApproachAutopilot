@@ -24,6 +24,9 @@ namespace ApproachAutopilot
             window.width = 300.0f;
             runway_list = new RunwayListWindow(v);
             autoland_window = new AutolandWindow(this);
+            gnd_window = new GroundAssistWindow(this);
+            gnd = new GroundAssist(this, v);
+            brakes = new Autobrake(v);
         }
 
         FlightModel imodel;
@@ -34,7 +37,11 @@ namespace ApproachAutopilot
         TopModuleManager manager;
         readonly RunwayListWindow runway_list;
         readonly AutolandWindow autoland_window;
+        readonly GroundAssistWindow gnd_window;
+        internal readonly GroundAssist gnd;
+        internal readonly Autobrake brakes;
         internal Vessel Vessel { get { return vessel; } }
+        internal bool MasterOn { get { return manager != null && manager.Active; } }
 
         public override void InitializeDependencies(Dictionary<Type, AutopilotModule> modules)
         {
@@ -49,9 +56,11 @@ namespace ApproachAutopilot
         #region State
 
         // Final and Flare: below the decision height with autoland on. Touchdown: on the wheels, lowering
-        // the nose with the ground laws. GoAround: climbing away at full throttle after a high bounce.
-        // Minimums: handing the aircraft back, for one frame.
-        public enum ApproachState { Off, Armed, Localizer, Glideslope, Final, Flare, Touchdown, GoAround, Minimums }
+        // the nose with the ground laws. Rollout: nose down, holding the runway axis and braking down to
+        // taxi speed, or to a stop.
+        // GoAround: climbing away at full throttle after a high bounce. Minimums: handing the aircraft
+        // back, for one frame.
+        public enum ApproachState { Off, Armed, Localizer, Glideslope, Final, Flare, Touchdown, GoAround, Minimums, Rollout }
 
         public ApproachState state = ApproachState.Off;
 
@@ -175,12 +184,16 @@ namespace ApproachAutopilot
             landed_contact = false;
             pitch_limit_time = 0.0;
             pitch_limit_warned = false;
+            excursion = false;
+            throttle_count = 0;
         }
 
         void StopSteering()
         {
             if (!steering)
                 return;
+            if (brakes.Active)
+                brakes.Release(false, "APR left the seat");
             LeaveThrottle();
             dir_c.Deactivate();
             thrust_c.Deactivate();
@@ -384,6 +397,132 @@ namespace ApproachAutopilot
         const double AimRampDist = 600.0;   // m flown below minimums while the aim point moves to its offset
         double final_along;                 // along_gs when Final began
 
+        // Rollout: after the nose is down APR keeps the runway axis and brakes until taxi speed, then hands
+        // over; with rollout_full_stop it brakes to a stop and leaves the parking brake on.
+        [VesselSerializable("rollout")]
+        public bool rollout = true;
+
+        [VesselSerializable("rollout_full_stop")]
+        public bool rollout_full_stop = false;
+
+        // Autobrake, for the rollout and for the ground assist (gnd_autobrake): deceleration to hold, 0 = off.
+        [VesselSerializable("autobrake_decel")]
+        public double autobrake_decel = 3.0;        // m/s2
+
+        [VesselSerializable("autobrake_rto_decel")]
+        public double autobrake_rto_decel = 6.0;    // m/s2, rejected take-off and runway excursion
+
+        [GlobalSerializable("brake_gain")]
+        public double brake_gain = 0.15;            // brake command per second for each m/s2 missing
+
+        [GlobalSerializable("brake_pulse")]
+        public double brake_pulse = 0.1;            // s, shortest pulse of the Brakes group without wheel brakes
+
+        [GlobalSerializable("brake_nose_margin")]
+        public double brake_nose_margin = 1.5;      // deg below the ground pitch: the nose is dipping
+
+        [GlobalSerializable("brake_yaw_error")]
+        public double brake_yaw_error = 3.0;        // deg off the wanted heading: the brakes ease off (not off the runway)
+
+        [GlobalSerializable("brake_yaw_rate")]
+        public double brake_yaw_rate = 5.0;         // deg/s of yaw: the same
+
+        [GlobalSerializable("stop_steer_speed")]
+        public double stop_steer_speed = 3.0;       // m/s, braking to a stop: below this the wheels go straight
+
+        [GlobalSerializable("ground_damp_margin")]
+        public double ground_damp_margin = 0.3;     // control units the pitch damping may add above the trim
+
+        [GlobalSerializable("rollout_xtrack_max")]
+        public double rollout_xtrack_max = 25.0;    // m off the axis that count as a runway excursion
+
+        // Ground assist, drawn by GroundAssistWindow: the same lateral law with Fly-By-Wire or Cruise Flight
+        // in the seat, on a take-off run and on a landing roll.
+        [VesselSerializable("ground_assist")]
+        public bool ground_assist = true;
+
+        [VesselSerializable("gnd_off_runway")]
+        public bool gnd_off_runway = true;          // away from a known runway: hold the track (else no assist)
+
+        [VesselSerializable("gnd_throttle")]
+        public double gnd_throttle = 75.0;          // percent, a throttle lever above this is a take-off
+
+        [VesselSerializable("gnd_speed_gate")]
+        public bool gnd_speed_gate = false;
+
+        [VesselSerializable("gnd_takeoff_speed")]
+        public double gnd_takeoff_speed = 15.0;     // m/s, with the gate on: no engagement below this
+
+        [VesselSerializable("taxi_speed")]
+        public double taxi_speed = 15.0;            // m/s, below this the ground laws let go
+
+        [VesselSerializable("gnd_autobrake")]
+        public bool gnd_autobrake = false;          // autobrake on a manual landing roll and a rejected take-off
+
+        // Rudder authority learnt in flight: rad/s2 per unit of input and of dynamic pressure, 0 = not yet.
+        [VesselSerializable("gnd_yaw_authority")]
+        public double gnd_yaw_authority = 0.0;
+
+        [GlobalSerializable("gnd_yaw_authority_default")]
+        public double gnd_yaw_authority_default = 1.5e-4;
+
+        [GlobalSerializable("gnd_ky")]
+        public double gnd_ky = 4.0;                 // 1/s2
+
+        [GlobalSerializable("gnd_kr")]
+        public double gnd_kr = 4.0;                 // 1/s
+
+        [GlobalSerializable("gnd_kws")]
+        public double gnd_kws = 6.0;                // steering per rad
+
+        [GlobalSerializable("gnd_kwr")]
+        public double gnd_kwr = 1.0;                // steering per rad/s
+
+        [GlobalSerializable("gnd_ws_speed")]
+        public double gnd_ws_speed = 20.0;          // m/s
+
+        [GlobalSerializable("gnd_intercept")]
+        public double gnd_intercept = 2.0;          // deg
+
+        [GlobalSerializable("gnd_lookahead_time")]
+        public double gnd_lookahead_time = 10.0;    // s
+
+        [GlobalSerializable("gnd_lookahead_min")]
+        public double gnd_lookahead_min = 150.0;    // m
+
+        [GlobalSerializable("gnd_x")]
+        public float GndLeft { get { return gnd_window.Left; } set { gnd_window.Left = value; } }
+        [GlobalSerializable("gnd_y")]
+        public float GndTop { get { return gnd_window.Top; } set { gnd_window.Top = value; } }
+
+        // Polled by ApproachAddon, like apr_arm_key.
+        [GlobalSerializable("gnd_assist_key")]
+        [AutoHotkeyAttr("GND assist on/off")]
+        internal static KeyCode gnd_assist_key = KeyCode.None;
+
+        [GlobalSerializable("gnd_track_key")]
+        [AutoHotkeyAttr("GND track here")]
+        internal static KeyCode gnd_track_key = KeyCode.None;
+
+        /// <summary>The Ground assist switch, with its message (window, hotkey, other mods).</summary>
+        public bool GroundAssist
+        {
+            get { return ground_assist; }
+            set
+            {
+                if (value == ground_assist)
+                    return;
+                ground_assist = value;
+                if (!value)
+                    gnd.SwitchOff();
+                MessageManager.post_status_message(value ? "Ground assist on" : "Ground assist off");
+                Debug.Log(Tag + "ground assist " + (value ? "on" : "off"));
+            }
+        }
+
+        /// <summary>Engage the ground assist now, on the runway under the wheels or on a line through here.</summary>
+        public void GroundTrackHere() { gnd.TrackHere(); }
+
         [GlobalSerializable("autoland_x")]
         public float AutolandLeft { get { return autoland_window.Left; } set { autoland_window.Left = value; } }
         [GlobalSerializable("autoland_y")]
@@ -554,6 +693,34 @@ namespace ApproachAutopilot
             return Math.Asin(Mathf.Clamp(Vector3.Dot(v.ReferenceTransform.up, up), -1.0f, 1.0f)) * Rad2Deg;
         }
 
+        /// <summary>Where the nose points over the ground, degrees from north.</summary>
+        internal static double HeadingOf(Vessel v)
+        {
+            Vector3d up = FlightGlobals.getUpAxis(v.mainBody, v.vesselTransform.position);
+            Vector3d nose = Vector3d.Exclude(up, v.ReferenceTransform.up);
+            return Wrap360(Math.Atan2(Vector3d.Dot(nose, v.east), Vector3d.Dot(nose, v.north)) * Rad2Deg);
+        }
+
+        /// <summary>
+        /// Slope of the ground under the root part, degrees: along the nose (+ = uphill ahead) and across
+        /// (+ = rising to the right). False when no ground is found below.
+        /// </summary>
+        internal static bool GroundSlope(Vessel v, out double along, out double across)
+        {
+            along = across = 0.0;
+            Vector3 pos = v.vesselTransform.position;
+            Vector3 up = FlightGlobals.getUpAxis(v.mainBody, pos);
+            RaycastHit hit;
+            if (!Physics.Raycast(pos, -up, out hit, 2000.0f, 1 << 15, QueryTriggerInteraction.Ignore))
+                return false;
+            Vector3 nose = Vector3.ProjectOnPlane(v.ReferenceTransform.up, up).normalized;
+            Vector3 right = Vector3.ProjectOnPlane(v.ReferenceTransform.right, up).normalized;
+            float vertical = Mathf.Max(Vector3.Dot(hit.normal, up), 0.01f);
+            along = Math.Atan2(-Vector3.Dot(hit.normal, nose), vertical) * Rad2Deg;
+            across = Math.Atan2(-Vector3.Dot(hit.normal, right), vertical) * Rad2Deg;
+            return true;
+        }
+
         /// <summary>Bank angle, degrees, + = right wing down.</summary>
         internal static double RollOf(Vessel v)
         {
@@ -627,6 +794,29 @@ namespace ApproachAutopilot
         double retard_from, retard_elapsed;
         float last_throttle;                // last throttle APR commanded
         bool throttle_owned;                // APR wrote the throttle on the last frame it flew
+
+        const double ThrottleWindow = 2.5;  // s of APR throttle averaged into the lever at a hand-over
+        readonly float[] throttle_ring = new float[256];
+        int throttle_head, throttle_count;
+
+        void RecordThrottle()
+        {
+            throttle_ring[throttle_head] = last_throttle;
+            throttle_head = (throttle_head + 1) % throttle_ring.Length;
+            throttle_count = Math.Min(throttle_count + 1, throttle_ring.Length);
+        }
+
+        /// <summary>Where APR has been holding the throttle lately: a lever left there does not jump.</summary>
+        float MeanThrottle()
+        {
+            int n = Math.Min(throttle_count, Math.Max(1, (int)Math.Round(ThrottleWindow / Math.Max(TimeWarp.fixedDeltaTime, 0.001f))));
+            if (n <= 0)
+                return last_throttle;
+            double sum = 0.0;
+            for (int i = 1; i <= n; i++)
+                sum += throttle_ring[(throttle_head - i + 2 * throttle_ring.Length) % throttle_ring.Length];
+            return (float)(sum / n);
+        }
 
         /// <summary>
         /// Leaving the seat: AA only overrides the throttle frame by frame, so the pilot's lever is still where
@@ -719,7 +909,9 @@ namespace ApproachAutopilot
                 contact_time = air_time = other_time = 0.0;
                 light_bounce = false;
                 state = ApproachState.Touchdown;
+                SetGroundTuning();
                 ground.Begin(PitchOf(vessel), TimeWarp.fixedDeltaTime);
+                ground_line = RunwayTrack.FromRunway(rwy, vessel.mainBody);
                 Debug.Log(Tag + (landed_contact ? "contact (no wheels: skids or belly) in " : "wheel contact in ") + resume_state +
                     " (V/S " + vessel.verticalSpeed.ToString("0.00") +
                     " m/s, spd " + vessel.srfSpeed.ToString("0") + " m/s, pitch " + PitchOf(vessel).ToString("+0.0;-0.0") +
@@ -831,8 +1023,14 @@ namespace ApproachAutopilot
                         if (!autoland && contact_time >= touchdown_confirm)
                             HandOverNext("TOUCHDOWN", "TOUCHDOWN - autopilot disconnected");
                         else if (autoland && ground.NoseDown)
-                            HandOverNext(ground.NoseStopped ? "TOUCHDOWN, nose stopped at " + PitchOf(vessel).ToString("+0.0;-0.0") + " deg"
-                                : "TOUCHDOWN, nose down", "TOUCHDOWN - autopilot disconnected");
+                        {
+                            string how = ground.NoseStopped ? "nose stopped at " + PitchOf(vessel).ToString("+0.0;-0.0") + " deg"
+                                : ground.NoseTimedOut ? "all wheels down, pitch " + PitchOf(vessel).ToString("+0.0;-0.0") + " deg" : "nose down";
+                            if (rollout)
+                                Transition(ApproachState.Rollout, "ROLLOUT, " + how);
+                            else
+                                HandOverNext("TOUCHDOWN, " + how, "TOUCHDOWN - autopilot disconnected");
+                        }
                         break;
                     }
                     contact_time = 0.0;
@@ -863,6 +1061,45 @@ namespace ApproachAutopilot
                     MessageManager.post_status_message("APR: bounce");
                     Debug.Log(Tag + "bounce: airborne " + air_time.ToString("0.00") + " s, gear above " + gear_above.ToString("0.0") +
                         " m, V/S " + vessel.verticalSpeed.ToString("0.00") + " m/s, back to " + state + (retard ? ", throttle stays idle" : ""));
+                    break;
+
+                case ApproachState.Rollout:
+                    if (!on_wheels)
+                    {
+                        // off the runway again: the touchdown logic judges the bounce
+                        state = ApproachState.Touchdown;
+                        contact_time = air_time = 0.0;
+                        light_bounce = false;
+                        Debug.Log(Tag + "airborne in rollout (gear above " + gear_above.ToString("0.0") + " m, V/S " +
+                            vessel.verticalSpeed.ToString("0.00") + " m/s)");
+                    }
+                    else
+                    {
+                        if (!excursion && Math.Abs(LateralCrossTrack) > rollout_xtrack_max)
+                        {
+                            excursion = true;
+                            MessageManager.post_status_message("APR: runway excursion");
+                            Debug.Log(Tag + "runway excursion: cross-track " + LateralCrossTrack.ToString("+0.0;-0.0") + " m at " +
+                                vessel.srfSpeed.ToString("0") + " m/s, heading " + LateralHeadingError.ToString("+0.0;-0.0") + " deg off" +
+                                (autobrake_decel > 0.0 ? ", braking to a stop" : ", autobrake off"));
+                        }
+                        if (!Stopping)
+                        {
+                            if (vessel.srfSpeed < taxi_speed)
+                                HandOverNext("TAXI SPEED", "TAXI SPEED - autopilot disconnected");
+                        }
+                        else if (vessel.srfSpeed < StopSpeed)
+                        {
+                            brakes.Release(true, "stopped");
+                            if (throttle_owned)
+                            {
+                                // the lever is left closed, not at the RETARD idle
+                                retard = true;
+                                last_throttle = 0.0f;
+                            }
+                            HandOverNext("ROLLOUT COMPLETE", "ROLLOUT COMPLETE - autopilot disconnected");
+                        }
+                    }
                     break;
 
                 case ApproachState.GoAround:
@@ -913,9 +1150,25 @@ namespace ApproachAutopilot
             Transition(ApproachState.Minimums, reason);
         }
 
-        /// <summary>Decision height, touchdown or localizer lost below minimums: give the aircraft back as configured.</summary>
-        void Handover()
+        /// <summary>
+        /// Decision height, touchdown, end of the rollout or localizer lost below minimums: give the aircraft back as
+        /// configured. AA's own speed control is switched off (it would chase its old setpoint as soon as
+        /// Fly-By-Wire is back) and the lever is left where APR has been holding the throttle.
+        /// </summary>
+        void Handover(FlightCtrlState cntrl)
         {
+            if (thrust_c.spd_control_enabled)
+            {
+                thrust_c.spd_control_enabled = false;
+                MessageManager.post_status_message("APR: AA speed control off");
+                Debug.Log(Tag + "AA speed control switched off at the hand-over");
+            }
+            if (throttle_owned)
+            {
+                if (!retard)
+                    last_throttle = MeanThrottle();
+                cntrl.mainThrottle = last_throttle;
+            }
             MessageManager.post_status_message(handover_message);
             Debug.Log(Tag + "handover (" + handover_message + "): " + (handover_master_off ? "master off" : "Fly-By-Wire") +
                 " (above rwy " + height_above_runway.ToString("0") + " m, radar " + vessel.radarAltitude.ToString("0") +
@@ -960,10 +1213,10 @@ namespace ApproachAutopilot
                 return;
             if (state == ApproachState.Minimums)
             {
-                Handover();
+                Handover(cntrl);
                 return;
             }
-            if (state == ApproachState.Touchdown)
+            if (state == ApproachState.Touchdown || state == ApproachState.Rollout)
             {
                 GroundControl(cntrl);
                 return;
@@ -974,9 +1227,19 @@ namespace ApproachAutopilot
 
         readonly GroundLaws ground = new GroundLaws();
 
+        RunwayTrack ground_line;    // axis of the runway landed on
+        bool excursion;             // rolled off the side of the runway: brake to a stop
+
+        const double StopSpeed = 0.5;       // m/s, stopped
+
+        /// <summary>The rollout ends stopped with the parking brake, not with a hand-over at taxi speed.</summary>
+        bool Stopping { get { return autobrake_decel > 0.0 && (excursion || rollout_full_stop); } }
+
         /// <summary>
         /// On the wheels (and through a light bounce) AA has nothing to fly with: the ground laws lower
-        /// the nose and level the wings, the throttle stays at idle after RETARD. Yaw is the pilot's.
+        /// the nose and level the wings, the throttle stays at idle after RETARD. With the rollout (or the
+        /// ground assist) the rudder holds the heading of the runway while the nose comes down, then
+        /// rudder and steering keep the axis and the autobrake slows the aircraft down.
         /// </summary>
         void GroundControl(FlightCtrlState cntrl)
         {
@@ -987,14 +1250,125 @@ namespace ApproachAutopilot
             }
             else if (throttle_owned)
                 cntrl.mainThrottle = last_throttle;     // no RETARD (autoland off): the approach throttle stays
+            if (throttle_owned)
+                RecordThrottle();
+            SetGroundTuning();
+            ground.Apply(cntrl, PitchOf(vessel), imodel.AngularVel(ControlUtils.PITCH), RollOf(vessel), imodel.AngularVel(ControlUtils.ROLL),
+                imodel.dyn_pressure, on_wheels, wheels.Count > 0 && wheels.BothEnds, TimeWarp.fixedDeltaTime);
+            bool all = on_wheels && (wheels.Count > 0 ? wheels.BothEnds : true);
+            bool rolling = state == ApproachState.Rollout;
+            if (ground_line != null && ((autoland && rollout) || ground_assist))
+            {
+                // the last metres before a stop: wheels straight, the axis is no longer chased
+                bool creeping = Stopping && vessel.srfSpeed < stop_steer_speed;
+                LateralControl(cntrl, ground_line, all, rolling && !creeping, false);
+            }
+            if (rolling && autobrake_decel > 0.0)
+                Brake(all, excursion, excursion, "APR");
+            else if (brakes.Active)
+                brakes.Release(false, rolling ? "autobrake set to 0" : "off the runway again");
+        }
+
+        /// <summary>
+        /// One frame of autobrake, for the rollout and for the ground assist: the set deceleration, or
+        /// the harder one of a rejected take-off and of a runway excursion (hard), unless part of the
+        /// gear is in the air, the nose dips below its parked pitch or the heading runs away. At a
+        /// walking pace the last one does not apply, nor does its heading error off the runway
+        /// (any_heading): the aircraft must be able to stop.
+        /// </summary>
+        internal void Brake(bool all_wheels, bool hard, bool any_heading, string who)
+        {
+            brakes.gain = brake_gain;
+            brakes.pulse = brake_pulse;
+            Autobrake.Guard guard = Autobrake.Guard.None;
+            if (!all_wheels)
+                guard = Autobrake.Guard.Wheels;
+            else if (ground_pitch_set && PitchOf(vessel) < ground_pitch - brake_nose_margin)
+                guard = Autobrake.Guard.Nose;
+            else if (vessel.srfSpeed >= stop_steer_speed &&
+                (Math.Abs(imodel.AngularVel(ControlUtils.YAW)) * Rad2Deg > brake_yaw_rate || (!any_heading && Math.Abs(LateralError) > brake_yaw_error)))
+                guard = Autobrake.Guard.Yaw;
+            double target = hard ? Math.Max(autobrake_rto_decel, autobrake_decel) : autobrake_decel;
+            brakes.Apply(target, guard, TimeWarp.fixedDeltaTime, who);
+        }
+
+        internal GroundLaws Ground { get { return ground; } }
+        internal double LateralCrossTrack { get; private set; }     // m right of the line being held
+        internal double LateralHeadingError { get; private set; }   // deg, nose right of the line
+        internal double LateralError { get; private set; }          // deg the nose must still turn right
+
+        /// <summary>The line the ground laws are holding now, for the log; null when none.</summary>
+        internal RunwayTrack ActiveLine
+        {
+            get
+            {
+                if (Active && (state == ApproachState.Touchdown || state == ApproachState.Rollout))
+                    return ground_line;
+                return gnd.line;
+            }
+        }
+
+        internal void SetGroundTuning()
+        {
             ground.kp = ground_kp;
             ground.kd = ground_kd;
             ground.ki = ground_ki;
             ground.derotation_rate = derotation_rate;
+            ground.damp_margin = ground_damp_margin;
             ground.ground_pitch = ground_pitch;
             ground.ground_pitch_known = ground_pitch_set;
-            ground.Apply(cntrl, PitchOf(vessel), imodel.AngularVel(ControlUtils.PITCH), RollOf(vessel), imodel.AngularVel(ControlUtils.ROLL),
-                imodel.dyn_pressure, on_wheels, wheels.Count > 0 && wheels.Grounded == wheels.Count, TimeWarp.fixedDeltaTime);
+            ground.ky = gnd_ky;
+            ground.kr = gnd_kr;
+            ground.kws = gnd_kws;
+            ground.kwr = gnd_kwr;
+            ground.ws_speed = gnd_ws_speed;
+            ground.yaw_per_q_default = gnd_yaw_authority_default;
+            ground.yaw_per_q_saved = gnd_yaw_authority;
+        }
+
+        /// <summary>
+        /// Rudder and steering on a line, for the rollout and for the ground assist. With both ends of the
+        /// gear down and pursue set it chases the line (small intercept angle, long lookahead); otherwise
+        /// (nose still up, take-off rotation) the rudder alone holds the heading of the line. level: also
+        /// keep the wings level.
+        /// </summary>
+        internal void LateralControl(FlightCtrlState cntrl, RunwayTrack line, bool all_wheels, bool pursue, bool level)
+        {
+            double xtk, along, course;
+            line.Measure(vessel, out xtk, out along, out course);
+            double speed = vessel.srfSpeed;
+            double psi = 0.0;
+            if (all_wheels && pursue)
+            {
+                double lookahead = Math.Max(gnd_lookahead_time * speed, Math.Max(gnd_lookahead_min, 1.0));
+                psi = Common.Clamp(-Math.Atan2(xtk, lookahead) * Rad2Deg, Math.Max(gnd_intercept, 0.0));
+            }
+            LateralCrossTrack = xtk;
+            LateralHeadingError = Wrap180(HeadingOf(vessel) - course);
+            LateralError = psi - LateralHeadingError;
+            SetGroundTuning();
+            double dt = TimeWarp.fixedDeltaTime;
+            ground.ApplyYaw(cntrl, LateralError * Deg2Rad, imodel.AngularVel(ControlUtils.YAW), imodel.dyn_pressure,
+                speed, all_wheels && pursue, dt);
+            if (level)
+                ground.ApplyRoll(cntrl, RollOf(vessel), imodel.AngularVel(ControlUtils.ROLL), imodel.dyn_pressure, dt);
+        }
+
+        /// <summary>A frame flown in the air by any autopilot: command and authorities the ground laws start from.</summary>
+        internal void RecordFlight(FlightCtrlState cntrl)
+        {
+            ground.RecordFlight(cntrl, Authority(imodel.pitch_rot_model, imodel.pitch_rot_model_undelayed, 1),
+                Authority(imodel.roll_rot_model, imodel.roll_rot_model_undelayed, 0),
+                Authority(imodel.yaw_rot_model, imodel.yaw_rot_model_undelayed, 1), imodel.dyn_pressure);
+        }
+
+        /// <summary>Back on the ground: the rudder authority learnt in flight is kept with the craft.</summary>
+        internal void SaveYawAuthority()
+        {
+            if (ground.YawPerQFlight <= 0.0)
+                return;
+            gnd_yaw_authority = ground.YawPerQFlight;
+            Debug.Log(Tag + "rudder authority " + (gnd_yaw_authority * 1e4).ToString("0.00") + "e-4 rad/s2 per unit of dynamic pressure, saved with " + vessel.vesselName);
         }
 
         /// <summary>Angular acceleration per unit of control input, as AA's own acceleration controllers read it.</summary>
@@ -1037,6 +1411,10 @@ namespace ApproachAutopilot
             }
             else
                 throttle_owned = false;
+            if (throttle_owned)
+                RecordThrottle();
+            else
+                throttle_count = 0;
             bool below_minimums = state == ApproachState.Final || state == ApproachState.Flare || state == ApproachState.GoAround;
 
             Vector3d planet2ves = vessel.ReferenceTransform.position - vessel.mainBody.position;
@@ -1131,8 +1509,7 @@ namespace ApproachAutopilot
             WatchPitchAuthority(cntrl);
             // not while skids or the belly already rub the runway: that is no flight command
             if (!vessel.LandedOrSplashed)
-                ground.RecordFlight(cntrl, Authority(imodel.pitch_rot_model, imodel.pitch_rot_model_undelayed, 1),
-                    Authority(imodel.roll_rot_model, imodel.roll_rot_model_undelayed, 0), imodel.dyn_pressure);
+                RecordFlight(cntrl);
         }
 
         const double GoAroundClimbDeg = 6.0;    // climb angle of the go-around at the approach speed or faster
@@ -1177,6 +1554,7 @@ namespace ApproachAutopilot
         {
             runway_list.OnGUI(window);
             autoland_window.OnGUI(window);
+            gnd_window.OnGUI(window);
             if (!shrink_window)
                 return;
             shrink_window = false;
@@ -1188,6 +1566,7 @@ namespace ApproachAutopilot
             base.UnShowGUI();
             runway_list.shown = false;
             autoland_window.shown = false;
+            gnd_window.shown = false;
         }
 
         protected override void _drawGUI(int id)
@@ -1203,6 +1582,10 @@ namespace ApproachAutopilot
             GUILayout.BeginHorizontal();
             autoland = GUILayout.Toggle(autoland, AutolandText(), GUIStyles.toggleButtonStyle);
             autoland_window.shown = GUILayout.Toggle(autoland_window.shown, "settings", GUIStyles.toggleButtonStyle, GUILayout.Width(70.0f));
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GroundAssist = GUILayout.Toggle(ground_assist, GroundAssistText(), GUIStyles.toggleButtonStyle);
+            gnd_window.shown = GUILayout.Toggle(gnd_window.shown, "settings", GUIStyles.toggleButtonStyle, GUILayout.Width(70.0f));
             GUILayout.EndHorizontal();
             bool was_advanced = show_advanced;
             show_advanced = GUILayout.Toggle(show_advanced, "Advanced", GUIStyles.toggleButtonStyle);
@@ -1282,6 +1665,7 @@ namespace ApproachAutopilot
                 case ApproachState.Final: return "FINAL - " + (flare ? "flare armed" : "no flare");
                 case ApproachState.Flare: return "FLARE";
                 case ApproachState.Touchdown: return "TOUCHDOWN";
+                case ApproachState.Rollout: return "ROLLOUT";
                 case ApproachState.GoAround: return "GO AROUND";
                 case ApproachState.Minimums: return "MINIMUMS";
                 default: return "off";
@@ -1295,10 +1679,18 @@ namespace ApproachAutopilot
             return flare ? "Autoland: Air Force style" : "Autoland: Navy style";
         }
 
+        internal string GroundAssistText()
+        {
+            return ground_assist ? "Ground assist: " + gnd.PhaseText() : "Ground assist off";
+        }
+
         string FlyingText()
         {
             if (!steering)
-                return (cruise.Active ? cruise.ModuleName : fbw.Active ? fbw.ModuleName : "pilot") + " flies";
+                return (cruise.Active ? cruise.ModuleName : fbw.Active ? fbw.ModuleName : "pilot") + " flies" +
+                    (ActiveLine != null ? ", GND " + gnd.PhaseText() : "");
+            if (state == ApproachState.Rollout)
+                return "rollout: xtk " + LateralCrossTrack.ToString("+0.0;-0.0") + " m   hdg " + LateralHeadingError.ToString("+0.0;-0.0") + " deg";
             if (state == ApproachState.Touchdown)
                 return on_wheels ? "on the wheels, " + GroundText() : "bounce, " + GroundText();
             if (state == ApproachState.Localizer)
