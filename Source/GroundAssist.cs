@@ -35,7 +35,7 @@ namespace ApproachAutopilot
         bool pilot_steering, limit_warned;
         bool braking;           // the autobrake is working for this roll
         bool rejected;          // this roll is a rejected take-off: it brakes harder
-        double air_time, down_time;
+        double air_time, down_time, off_time;
 
         public GroundAssist(ApproachController controller, Vessel v)
         {
@@ -64,12 +64,16 @@ namespace ApproachAutopilot
                 return;
             }
             if (air_time >= FlownTime)
-                apr.SaveYawAuthority();
+                apr.SaveAuthorities();
             air_time = 0.0;
 
             wheels.Update(vessel);
             double speed = vessel.srfSpeed;
-            if (!apr.ground_assist || !apr.MasterOn || apr.Active || !wheels.OnWheels(vessel))
+            // a hop with the vessel still counted as landed: the line stays, as it does in the air
+            bool on_wheels = wheels.OnWheels(vessel);
+            off_time = on_wheels ? 0.0 : off_time + dt;
+            bool hop = !on_wheels && phase != Phase.Idle && off_time < FlownTime;
+            if (!apr.ground_assist || !apr.MasterOn || apr.Active || (!on_wheels && !hop))
             {
                 if (phase != Phase.Idle)
                     Release(null, !apr.ground_assist ? "switched off" : !apr.MasterOn ? "autopilot master off" : apr.Active ? "APR flies" : "off the wheels");
@@ -130,7 +134,7 @@ namespace ApproachAutopilot
             }
             pilot_steering = steering;
 
-            bool all = wheels.AllDown(vessel);
+            bool all = on_wheels && wheels.AllDown(vessel);
             apr.LateralControl(cntrl, line, all, true, true);
 
             // landing roll or rejected take-off: the throttle is back, so the brakes may come on

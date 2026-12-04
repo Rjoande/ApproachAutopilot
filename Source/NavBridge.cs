@@ -143,7 +143,8 @@ namespace ApproachAutopilot
         public static NavData Update()
         {
             NavData d = new NavData();
-            if (!Available)
+            // no main body while a scene is torn down: NavInstruments would throw on it
+            if (!Available || FlightGlobals.currentMainBody == null)
                 return d;
             try
             {

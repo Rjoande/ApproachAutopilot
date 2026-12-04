@@ -38,7 +38,10 @@ namespace ApproachAutopilot
             if (launch_gear.TryGetValue(v.id, out h))
             {
                 launch_gear.Remove(v.id);
-                apr.SetGearHeight(h, launch_pitch[v.id], "measured at launch");
+                // a measure taken away from the launch site does not replace one the craft already has
+                bool was_parked = parked.Contains(v.id);
+                if (!was_parked || !apr.gear_height_set)
+                    apr.SetGearHeight(h, launch_pitch[v.id], was_parked ? "measured parked" : "measured at launch");
             }
 
             if (!apr.Active)
@@ -153,21 +156,40 @@ namespace ApproachAutopilot
         readonly Dictionary<Guid, double> launch_pitch = new Dictionary<Guid, double>();
         readonly Dictionary<Guid, double> launch_value = new Dictionary<Guid, double>();
         readonly HashSet<Guid> measured = new HashSet<Guid>();
-        float still_time;
+        readonly HashSet<Guid> parked = new HashSet<Guid>();
+        readonly HashSet<Guid> explained = new HashSet<Guid>();
+        Guid watched;
+        float still_time, wait_time;
 
         const float SettleTime = 1.0f;      // s parked and settled before measuring
+        const float ExplainTime = 10.0f;    // s on the ground without a measure before the log says why
+        const double LevelSlope = 0.5;      // deg, ground that counts as level away from the launch site
+        const double LevelRoll = 2.0;       // deg, and wings that count as level there
 
         /// <summary>
         /// Parked on the launch site the gear is exactly at zero: the root part height above the ground is the
-        /// gear height, and the pitch is the one the nose comes down to after landing.
+        /// gear height, and the pitch is the one the nose comes down to after landing. A craft that is no
+        /// longer in prelaunch is measured the same way when it stands on all its wheels on level ground.
         /// </summary>
         void WatchLaunch(Vessel v)
         {
             if (measured.Contains(v.id))
                 return;
-            if (v.situation != Vessel.Situations.PRELAUNCH || v.packed || v.precalc == null || v.precalc.isEasingGravity || v.srfSpeed > 0.1)
+            if (v.id != watched)
+            {
+                watched = v.id;
+                still_time = wait_time = 0.0f;
+            }
+            string missing = LaunchBlock(v);
+            if (missing != null)
             {
                 still_time = 0.0f;
+                if (!v.packed && v.LandedOrSplashed)
+                {
+                    wait_time += Time.deltaTime;
+                    if (wait_time >= ExplainTime && explained.Add(v.id))
+                        Debug.Log(Tag + "no gear height measure yet for " + v.vesselName + ": " + missing);
+                }
                 return;
             }
             still_time += Time.deltaTime;
@@ -176,11 +198,15 @@ namespace ApproachAutopilot
             double h = ApproachController.RootAboveGround(v);
             if (h < 0.0)
                 return;
+            bool at_launch = v.situation == Vessel.Situations.PRELAUNCH;
+            string when = at_launch ? "at launch: " : "parked: ";
             measured.Add(v.id);
+            if (!at_launch)
+                parked.Add(v.id);
             launch_gear[v.id] = h;
             launch_value[v.id] = h;
             launch_pitch[v.id] = ApproachController.PitchOf(v);
-            Debug.Log(Tag + "at launch: gear height " + h.ToString("0.00") + " m, ground pitch " +
+            Debug.Log(Tag + when + "gear height " + h.ToString("0.00") + " m, ground pitch " +
                 launch_pitch[v.id].ToString("+0.0;-0.0") + " deg (" + v.vesselName + ")");
 
             // where it stands and on what: gear layout, slope of the ground, runway under the wheels
@@ -197,8 +223,35 @@ namespace ApproachAutopilot
                 where = "on runway " + runway.name + ", " + xtk.ToString("+0.0;-0.0") + " m off the axis, heading " +
                     ApproachController.Wrap180(heading - course).ToString("+0.0;-0.0") + " deg off";
             }
-            Debug.Log(Tag + "at launch: " + launch_wheels.Layout() + "; ground slope " + slope.ToString("+0.0;-0.0") + " deg ahead, " +
+            Debug.Log(Tag + when + launch_wheels.Layout() + "; ground slope " + slope.ToString("+0.0;-0.0") + " deg ahead, " +
                 cross_slope.ToString("+0.0;-0.0") + " deg across; heading " + heading.ToString("000") + ", " + where);
+        }
+
+        /// <summary>What keeps the gear height from being measured now; null when nothing does.</summary>
+        string LaunchBlock(Vessel v)
+        {
+            if (v.packed)
+                return "packed";
+            if (v.precalc == null || v.precalc.isEasingGravity)
+                return "gravity still easing in";
+            bool at_launch = v.situation == Vessel.Situations.PRELAUNCH;
+            if (!at_launch && v.situation != Vessel.Situations.LANDED)
+                return "situation " + v.situation;
+            if (v.srfSpeed > 0.1)
+                return v.situation + ", moving at " + v.srfSpeed.ToString("0.00") + " m/s";
+            if (at_launch)
+                return null;
+            launch_wheels.Update(v);
+            if (!launch_wheels.AllDown(v))
+                return "landed, gear not all on the ground (" + launch_wheels.Grounded + "/" + launch_wheels.Count + ")";
+            double slope, cross_slope;
+            if (!ApproachController.GroundSlope(v, out slope, out cross_slope))
+                return "landed, no ground found below";
+            double roll = ApproachController.RollOf(v);
+            if (Math.Abs(slope) > LevelSlope || Math.Abs(cross_slope) > LevelSlope || Math.Abs(roll) > LevelRoll)
+                return "landed, not level (slope " + slope.ToString("+0.0;-0.0") + " deg ahead, " + cross_slope.ToString("+0.0;-0.0") +
+                    " across, roll " + roll.ToString("+0.0;-0.0") + ")";
+            return null;
         }
 
         readonly WheelContact launch_wheels = new WheelContact();

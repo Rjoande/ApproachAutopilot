@@ -16,6 +16,8 @@ namespace ApproachAutopilot
         const double StartHeight = 100.0;   // m of gear height to start recording a landing
         const double ArmHeight = 120.0;     // m to climb above before the next landing, and where a take-off ends
         const double SamplePeriod = 0.25;   // s
+        const double GroundPeriod = 0.1;    // s, rolling on the wheels: the lateral laws move faster than the flare
+        const double GroundSpeed = 5.0;     // m/s above which a roll is sampled at that rate
         const double AfterContact = 5.0;    // s on the ground before the recording may end
         const double MaxGround = 60.0;      // s on the ground after which it ends anyway
         const double StoppedSpeed = 1.0;    // m/s
@@ -106,10 +108,12 @@ namespace ApproachAutopilot
                 Debug.Log(Tag + "start (" + (takeoff ? "take-off" : "landing") + "): " + v.vesselName + ", gear height " + gear.ToString("0.00") + " m (" +
                     (gear_known ? "APR" : known_gear > 0.0 ? "launch" : "unknown") + "), ground pitch " +
                     (apr != null && apr.ground_pitch_set ? apr.ground_pitch.ToString("+0.0;-0.0") : "unknown") + ", " + wheels.Layout() +
+                    ", " + wheels.Controls(v) +
                     "; sign: pitch/q/aoa + = nose up, roll + = right wing down, r/herr + = nose right, xtk + = right of the line, " +
                     "slope + = uphill ahead, xslope + = rising to the right, pcmd/rcmd/ycmd/ws as KSP inputs (ws + = left), " +
                     "wog = wheels on the ground (f = ahead of the CoM, r = behind), brk = Brakes group, " +
-                    "ab = autobrake command (a analog, p pulsed group; b pilot braking, w/n/y eased off for wheels/nose/yaw), dec = its measured m/s2");
+                    "ab = autobrake command (a analog, p pulsed group; b pilot braking, w/n off for wheels/nose, y halved for yaw), dec = its measured m/s2, " +
+                    "yi = rudder integral in rad/s2");
             }
 
             t += dt;
@@ -149,7 +153,8 @@ namespace ApproachAutopilot
 
             if (t >= next_sample)
             {
-                next_sample += SamplePeriod;
+                bool rolling = wheels.Grounded > 0 && v.srfSpeed > GroundSpeed;
+                next_sample = Math.Max(next_sample + (rolling ? GroundPeriod : SamplePeriod), t);
                 Debug.Log(Tag + Line(v, apr, apr == null ? "-" : apr.state.ToString(), h, pitch, q, heading, r));
                 screen_sample = "h " + (double.IsInfinity(h) ? "-" : h.ToString("0.0")) + " m   V/S " + v.verticalSpeed.ToString("0.0") +
                     "   spd " + v.srfSpeed.ToString("0") + "   pitch " + pitch.ToString("+0.0;-0.0") + "   AoA " + PitchAoA(v).ToString("+0.0;-0.0") +
@@ -243,7 +248,7 @@ namespace ApproachAutopilot
             if (ApproachController.GroundSlope(v, out slope, out cross_slope))
                 text += "  slope " + slope.ToString("+0.0;-0.0") + "  xslope " + cross_slope.ToString("+0.0;-0.0");
             if (apr != null)
-                text += "  gnd " + (apr.ground_assist ? apr.gnd.PhaseText() : "off");
+                text += "  yi " + apr.Ground.YawIntegral.ToString("+0.000;-0.000") + "  gnd " + (apr.ground_assist ? apr.gnd.PhaseText() : "off");
             if (apr != null && apr.brakes.Active)
                 text += "  ab " + apr.brakes.Code() + "  dec " + apr.brakes.Decel.ToString("0.0");
             return text;

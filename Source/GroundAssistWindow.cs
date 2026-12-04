@@ -89,9 +89,13 @@ namespace ApproachAutopilot
             {
                 ApproachController.DrawNumber("rudder gain (1/s2)", ref apr.gnd_ky, "G3");
                 ApproachController.DrawNumber("rudder damping (1/s)", ref apr.gnd_kr, "G3");
+                ApproachController.DrawNumber("rudder integral (1/s3)", ref apr.gnd_ki, "G3");
                 ApproachController.DrawNumber("steering gain (1/rad)", ref apr.gnd_kws, "G3");
                 ApproachController.DrawNumber("steering damping (s/rad)", ref apr.gnd_kwr, "G3");
                 ApproachController.DrawNumber("steering fade speed (m/s)", ref apr.gnd_ws_speed, "G3");
+                ApproachController.DrawNumber("max lateral acc (m/s2)", ref apr.gnd_lat_acc, "G3");
+                apr.gnd_limit_pilot_steer = GUILayout.Toggle(apr.gnd_limit_pilot_steer, apr.gnd_limit_pilot_steer ?
+                    "Pilot steering: fades with speed" : "Pilot steering: full at any speed", GUIStyles.toggleButtonStyle);
                 ApproachController.DrawNumber("intercept (deg)", ref apr.gnd_intercept, "G3");
                 ApproachController.DrawNumber("lookahead (s)", ref apr.gnd_lookahead_time, "G3");
                 ApproachController.DrawNumber("lookahead min (m)", ref apr.gnd_lookahead_min, "G4");

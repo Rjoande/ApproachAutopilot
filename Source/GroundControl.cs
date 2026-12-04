@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AtmosphereAutopilot;
+using ModuleWheels;
 using UnityEngine;
 
 namespace ApproachAutopilot
@@ -89,6 +90,35 @@ namespace ApproachAutopilot
         /// <summary>Both ends of the gear on the ground; without stock wheels, landed.</summary>
         public bool AllDown(Vessel v) { return Count > 0 ? BothEnds : v.LandedOrSplashed; }
 
+        /// <summary>Which wheels steer and which have brakes, by group, for the log.</summary>
+        public string Controls(Vessel v)
+        {
+            if (Count == 0)
+                return "no stock wheels";
+            Vector3d com = v.CoMD;
+            Vector3d nose = v.ReferenceTransform.up;
+            int steer_front = 0, steer_rear = 0, brake_front = 0, brake_rear = 0;
+            for (int i = 0; i < wheels.Count; i++)
+            {
+                ModuleWheelBase w = wheels[i];
+                if (w == null || w.part == null)
+                    continue;
+                Transform t = w.wheelColliderHost != null ? w.wheelColliderHost : w.part.transform;
+                bool front = Vector3d.Dot((Vector3d)t.position - com, nose) >= 0.0;
+                ModuleWheelSteering steering = w.part.FindModuleImplementing<ModuleWheelSteering>();
+                if (steering != null && steering.steeringEnabled)
+                {
+                    if (front) steer_front++; else steer_rear++;
+                }
+                if (w.part.FindModuleImplementing<ModuleWheelBrakes>() != null)
+                {
+                    if (front) brake_front++; else brake_rear++;
+                }
+            }
+            return "steering f" + steer_front + "/" + FrontCount + " r" + steer_rear + "/" + RearCount +
+                ", brakes f" + brake_front + "/" + FrontCount + " r" + brake_rear + "/" + RearCount;
+        }
+
         /// <summary>
         /// Gear layout for the log: where the two groups sit and how the weight splits between them when
         /// parked. The group that carries most of it is the main gear: behind the centre of mass on a
@@ -147,6 +177,10 @@ namespace ApproachAutopilot
         const double MinYawPerQ = 2e-5;
         const double MaxYawPerQ = 2e-3;
         const double LimitTime = 1.0;           // s at the stops before the steering counts as limited
+        const double MinRollAuthority = 1.0;    // rad/s2 per unit of aileron: caps the gain of a saved roll authority at low speed
+        const double IntegralBand = 2.0 * Deg2Rad;  // heading error inside which the rudder integral works
+        const double IntegralLimit = 3.0 * Deg2Rad; // it may add what this much heading error would
+        const double IntegralLeak = 2.0;        // s, how fast it empties when it may not work
 
         // tuning, set by the owner
         public double kp = 4.0;                 // 1/s2
@@ -163,19 +197,23 @@ namespace ApproachAutopilot
         public double ws_speed = 20.0;          // m/s above which the steering authority fades
         public double yaw_per_q_default = 1.5e-4;
         public double yaw_per_q_saved;          // learnt on an earlier flight of this craft, 0 = none
+        public double roll_per_q_saved;         // the same for the ailerons
+        public double ki_yaw = 0.5;             // 1/s3, slow rudder integral on the heading error, 0 = off
+        public double lat_acc = 1.5;            // m/s2, most sideways acceleration a heading correction asks for
+        public bool limit_pilot_steer = true;   // the pilot's wheel steering fades with the speed like the law's own
 
         // last frame flown in the air
         readonly float[] ring = new float[RingSize];
         int ring_head, ring_count;
         float flight_pitch_cmd, flight_roll_cmd;
         double pitch_authority, roll_authority, flight_dyn_pressure;
-        double yaw_per_q_flight;
+        double yaw_per_q_flight, roll_per_q_flight;
 
         // on the ground
         double trim, trim_dyn_pressure, begin_pitch, integral, contact_time, ground_time, lower_time, down_time, steady_time, all_time;
         bool trim_set, all_touched;
         float pitch_out, roll_out, yaw_out, steer_out;
-        double limit_time;
+        double limit_time, yaw_integral;
 
         public double PitchRef { get; private set; }
         public double Trim { get { return trim; } }
@@ -188,6 +226,7 @@ namespace ApproachAutopilot
         public bool NoseTimedOut { get { return down_time < NoseDownTime && all_time >= NoseDownTimeout; } }
         public bool Lowering { get { return contact_time >= DerotationDelay; } }
         public double SteerLimit { get; private set; }
+        public double YawIntegral { get { return yaw_integral; } }
         public bool SteeringLimited { get { return limit_time >= LimitTime; } }
 
         /// <summary>Rudder authority learnt on this flight, rad/s2 per unit of input and of dynamic pressure; 0 = none yet.</summary>
@@ -204,6 +243,12 @@ namespace ApproachAutopilot
         }
 
         public string YawPerQSource { get { return yaw_per_q_flight > 0.0 ? "this flight" : yaw_per_q_saved > 0.0 ? "saved" : "default"; } }
+
+        /// <summary>Aileron authority learnt on this flight, per unit of input and of dynamic pressure; 0 = none yet.</summary>
+        public double RollPerQFlight { get { return roll_per_q_flight; } }
+
+        /// <summary>Aileron authority for a craft that has not flown since it was loaded: this flight's, else the saved one, else 0.</summary>
+        public double RollPerQ { get { return roll_per_q_flight > 0.0 ? roll_per_q_flight : Math.Max(roll_per_q_saved, 0.0); } }
 
         /// <summary>New approach: the next contact measures the trim again.</summary>
         public void Reset()
@@ -231,6 +276,11 @@ namespace ApproachAutopilot
                 double k = yaw_auth / dyn_pressure;
                 yaw_per_q_flight = yaw_per_q_flight > 0.0 ? yaw_per_q_flight + LearnRate * (k - yaw_per_q_flight) : k;
             }
+            if (dyn_pressure >= LearnDynPressure && roll_auth >= MinAuthority)
+            {
+                double k = roll_auth / dyn_pressure;
+                roll_per_q_flight = roll_per_q_flight > 0.0 ? roll_per_q_flight + LearnRate * (k - roll_per_q_flight) : k;
+            }
         }
 
         /// <summary>
@@ -255,7 +305,7 @@ namespace ApproachAutopilot
             roll_out = ring_count > 0 ? flight_roll_cmd : 0.0f;
             yaw_out = steer_out = 0.0f;
             PitchRef = begin_pitch = pitch_deg;
-            integral = contact_time = ground_time = lower_time = down_time = steady_time = all_time = limit_time = 0.0;
+            integral = contact_time = ground_time = lower_time = down_time = steady_time = all_time = limit_time = yaw_integral = 0.0;
             all_touched = false;
         }
 
@@ -265,7 +315,7 @@ namespace ApproachAutopilot
             roll_out = cntrl.roll;
             yaw_out = cntrl.yaw;
             steer_out = cntrl.wheelSteer;
-            limit_time = 0.0;
+            limit_time = yaw_integral = 0.0;
         }
 
         /// <summary>
@@ -358,14 +408,23 @@ namespace ApproachAutopilot
             steady_time = on_wheels && lowering && stopped ? steady_time + dt : 0.0;
         }
 
-        /// <summary>Wings level while the ailerons still bite; needs the roll authority of a flown frame.</summary>
+        /// <summary>
+        /// Wings level while the ailerons still bite: with the roll authority of the last flown frame, or
+        /// on a take-off run before any flight with the one learnt earlier and kept with the craft.
+        /// </summary>
         public void ApplyRoll(FlightCtrlState cntrl, double roll, double roll_rate, double dyn_pressure, double dt)
         {
-            bool aero = flight_dyn_pressure >= MinDynPressure && dyn_pressure >= MinDynPressure;
-            if (aero && roll_authority >= MinAuthority)
+            double b = 0.0;
+            if (dyn_pressure >= MinDynPressure)
             {
-                double scale = Math.Min(dyn_pressure / flight_dyn_pressure, MaxScale);
-                double r = (-kp * roll * Deg2Rad - kd * roll_rate) / (roll_authority * scale);
+                if (flight_dyn_pressure >= MinDynPressure && roll_authority >= MinAuthority)
+                    b = roll_authority * Math.Min(dyn_pressure / flight_dyn_pressure, MaxScale);
+                else if (RollPerQ > 0.0)
+                    b = Math.Max(RollPerQ * dyn_pressure, MinRollAuthority);
+            }
+            if (b > 0.0)
+            {
+                double r = (-kp * roll * Deg2Rad - kd * roll_rate) / b;
                 roll_out = Output(cntrl.roll, cntrl.rollTrim, roll_out, r, dt);
                 cntrl.roll = roll_out;
             }
@@ -376,20 +435,43 @@ namespace ApproachAutopilot
         /// <summary>
         /// Writes rudder and wheel steering. error: rad, + = the nose must go right; yaw_rate: rad/s, + = the
         /// nose is going right. The rudder authority follows the dynamic pressure, the steering fades above
-        /// ws_speed and is left straight when steer is false (a wheel in the air).
+        /// ws_speed and is left straight when steer is false (a wheel in the air). The yaw rate a heading
+        /// error asks for is capped so that the turn never pulls more than lat_acc sideways.
         /// </summary>
         public void ApplyYaw(FlightCtrlState cntrl, double error, double yaw_rate, double dyn_pressure, double speed, bool steer, double dt)
         {
             bool pilot = PilotSteering(cntrl);
-            double b = Math.Max(YawPerQ * dyn_pressure, MinYawAuthority);
-            yaw_out = Output(cntrl.yaw, cntrl.yawTrim, yaw_out, (ky * error - kr * yaw_rate) / b, dt);
+            double rate_max = lat_acc > 0.0 ? lat_acc / Math.Max(speed, 1.0) : double.PositiveInfinity;
+            double rudder_error = ky > 0.0 && kr > 0.0 ? Limit(error, rate_max * kr / ky) : error;
+            double steer_error = kws > 0.0 && kwr > 0.0 ? Limit(error, rate_max * kwr / kws) : error;
+
+            // slow integral for what the rudder must hold against the tyres: only close to the heading and
+            // where the rudder bites, with all the wheels down and the controls free; otherwise it empties
+            double aero = YawPerQ * dyn_pressure;
+            if (ki_yaw > 0.0 && steer && !pilot && aero > MinYawAuthority && Math.Abs(error) < IntegralBand && Math.Abs(yaw_out) < InputStop)
+                yaw_integral = Limit(yaw_integral + ki_yaw * error * dt, ky * IntegralLimit);
+            else if (ki_yaw <= 0.0)
+                yaw_integral = 0.0;
+            else if (!pilot)
+                yaw_integral -= yaw_integral * Math.Min(1.0, dt / IntegralLeak);
+
+            double b = Math.Max(aero, MinYawAuthority);
+            yaw_out = Output(cntrl.yaw, cntrl.yawTrim, yaw_out, (ky * rudder_error + yaw_integral - kr * yaw_rate) / b, dt);
             cntrl.yaw = yaw_out;
 
             // KSP steers left with a positive input
             double fade = ws_speed > 0.0 && speed > ws_speed ? ws_speed / speed : 1.0;
             SteerLimit = fade * fade;
-            double ws = steer ? -Common.Clamp(kws * error - kwr * yaw_rate, SteerLimit) : 0.0;
-            steer_out = Output(cntrl.wheelSteer, cntrl.wheelSteerTrim, steer_out, ws, dt);
+            if (limit_pilot_steer && cntrl.wheelSteer != cntrl.wheelSteerTrim)
+            {
+                // the pilot steers: his deflection shrinks with the speed like the law's own
+                steer_out = Mathf.Clamp(cntrl.wheelSteerTrim + (cntrl.wheelSteer - cntrl.wheelSteerTrim) * (float)SteerLimit, -1.0f, 1.0f);
+            }
+            else
+            {
+                double ws = steer ? -Limit(kws * steer_error - kwr * yaw_rate, SteerLimit) : 0.0;
+                steer_out = Output(cntrl.wheelSteer, cntrl.wheelSteerTrim, steer_out, ws, dt);
+            }
             cntrl.wheelSteer = steer_out;
 
             bool at_stops = !pilot && Math.Abs(yaw_out) >= InputStop &&
@@ -402,6 +484,8 @@ namespace ApproachAutopilot
         {
             return cntrl.yaw != cntrl.yawTrim || cntrl.wheelSteer != cntrl.wheelSteerTrim;
         }
+
+        static double Limit(double x, double limit) { return Math.Max(-limit, Math.Min(limit, x)); }
 
         /// <summary>Rate-limited command, or the pilot's own input when the axis is being deflected.</summary>
         static float Output(float input, float input_trim, float last, double wanted, double dt)

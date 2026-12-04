@@ -466,17 +466,54 @@ namespace ApproachAutopilot
         [GlobalSerializable("gnd_yaw_authority_default")]
         public double gnd_yaw_authority_default = 1.5e-4;
 
+        // The same for the ailerons: levels the wings on a take-off run, before the first flight of a session.
+        [VesselSerializable("gnd_roll_authority")]
+        public double gnd_roll_authority = 0.0;
+
         [GlobalSerializable("gnd_ky")]
         public double gnd_ky = 4.0;                 // 1/s2
 
         [GlobalSerializable("gnd_kr")]
-        public double gnd_kr = 4.0;                 // 1/s
+        public double gnd_kr = DefaultKr;           // 1/s
+
+        [GlobalSerializable("gnd_ki")]
+        public double gnd_ki = 0.5;                 // 1/s3, slow rudder integral on the heading error
 
         [GlobalSerializable("gnd_kws")]
-        public double gnd_kws = 6.0;                // steering per rad
+        public double gnd_kws = DefaultKws;         // steering per rad
 
         [GlobalSerializable("gnd_kwr")]
-        public double gnd_kwr = 1.0;                // steering per rad/s
+        public double gnd_kwr = DefaultKwr;         // steering per rad/s
+
+        // Saved settings older than this revision get the current defaults of the gains that changed with it.
+        const int GroundTuningRev = 2;
+        const double DefaultKr = 8.0, DefaultKws = 2.0, DefaultKwr = 2.0;
+
+        [GlobalSerializable("gnd_tuning_rev")]
+        public int gnd_tuning_rev = GroundTuningRev;
+
+        protected override void OnDeserialize(ConfigNode node, Type attribute_type)
+        {
+            if (attribute_type != typeof(GlobalSerializable))
+                return;
+            int rev;
+            if (!int.TryParse(node.GetValue("gnd_tuning_rev"), out rev))
+                rev = 1;
+            if (rev < GroundTuningRev)
+            {
+                gnd_kr = DefaultKr;
+                gnd_kws = DefaultKws;
+                gnd_kwr = DefaultKwr;
+                Debug.Log(Tag + "ground tuning revision " + rev + " -> " + GroundTuningRev + ": rudder damping, steering gain and steering damping back to their defaults");
+            }
+            gnd_tuning_rev = GroundTuningRev;
+        }
+
+        [GlobalSerializable("gnd_lat_acc")]
+        public double gnd_lat_acc = 1.5;            // m/s2, sideways acceleration a heading correction may ask for
+
+        [GlobalSerializable("gnd_limit_pilot_steer")]
+        public bool gnd_limit_pilot_steer = true;   // on a line the pilot's wheel steering fades with the speed too
 
         [GlobalSerializable("gnd_ws_speed")]
         public double gnd_ws_speed = 20.0;          // m/s
@@ -1275,9 +1312,9 @@ namespace ApproachAutopilot
 
         /// <summary>
         /// One frame of autobrake, for the rollout and for the ground assist: the set deceleration, or
-        /// the harder one of a rejected take-off and of a runway excursion (hard), unless part of the
-        /// gear is in the air, the nose dips below its parked pitch or the heading runs away. At a
-        /// walking pace the last one does not apply, nor does its heading error off the runway
+        /// the harder one of a rejected take-off and of a runway excursion (hard); off while part of the
+        /// gear is in the air or the nose dips below its parked pitch, halved while the heading runs
+        /// away. At a walking pace the last one does not apply, nor does its heading error off the runway
         /// (any_heading): the aircraft must be able to stop.
         /// </summary>
         internal void Brake(bool all_wheels, bool hard, bool any_heading, string who)
@@ -1328,6 +1365,10 @@ namespace ApproachAutopilot
             ground.ws_speed = gnd_ws_speed;
             ground.yaw_per_q_default = gnd_yaw_authority_default;
             ground.yaw_per_q_saved = gnd_yaw_authority;
+            ground.roll_per_q_saved = gnd_roll_authority;
+            ground.ki_yaw = gnd_ki;
+            ground.lat_acc = gnd_lat_acc;
+            ground.limit_pilot_steer = gnd_limit_pilot_steer;
         }
 
         /// <summary>
@@ -1366,13 +1407,16 @@ namespace ApproachAutopilot
                 Authority(imodel.yaw_rot_model, imodel.yaw_rot_model_undelayed, 1), imodel.dyn_pressure);
         }
 
-        /// <summary>Back on the ground: the rudder authority learnt in flight is kept with the craft.</summary>
-        internal void SaveYawAuthority()
+        /// <summary>Back on the ground: the rudder and aileron authorities learnt in flight are kept with the craft.</summary>
+        internal void SaveAuthorities()
         {
+            if (ground.RollPerQFlight > 0.0)
+                gnd_roll_authority = ground.RollPerQFlight;
             if (ground.YawPerQFlight <= 0.0)
                 return;
             gnd_yaw_authority = ground.YawPerQFlight;
-            Debug.Log(Tag + "rudder authority " + (gnd_yaw_authority * 1e4).ToString("0.00") + "e-4 rad/s2 per unit of dynamic pressure, saved with " + vessel.vesselName);
+            Debug.Log(Tag + "rudder authority " + (gnd_yaw_authority * 1e4).ToString("0.00") + "e-4, aileron authority " +
+                (gnd_roll_authority * 1e4).ToString("0.00") + "e-4 rad/s2 per unit of dynamic pressure, saved with " + vessel.vesselName);
         }
 
         /// <summary>Angular acceleration per unit of control input, as AA's own acceleration controllers read it.</summary>

@@ -144,8 +144,8 @@ namespace ApproachAutopilot
                 ApproachController.DrawNumber("brake gain (1/s per m/s2)", ref apr.brake_gain, "G3");
                 ApproachController.DrawNumber("brake group pulse (s)", ref apr.brake_pulse, "G3");
                 ApproachController.DrawNumber("brakes off: nose below (deg)", ref apr.brake_nose_margin, "G3");
-                ApproachController.DrawNumber("brakes off: heading error (deg)", ref apr.brake_yaw_error, "G3");
-                ApproachController.DrawNumber("brakes off: yaw rate (deg/s)", ref apr.brake_yaw_rate, "G3");
+                ApproachController.DrawNumber("half brakes: heading error (deg)", ref apr.brake_yaw_error, "G3");
+                ApproachController.DrawNumber("half brakes: yaw rate (deg/s)", ref apr.brake_yaw_rate, "G3");
                 ApproachController.DrawNumber("wheels straight below (m/s)", ref apr.stop_steer_speed, "G3");
             }
             else if (was_advanced)

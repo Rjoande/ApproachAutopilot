@@ -7,8 +7,8 @@ using UnityEngine;
 namespace ApproachAutopilot
 {
     /// <summary>
-    /// Autobrake for a roll on the ground: holds a deceleration with the wheel brakes and eases off when
-    /// the nose dips, the heading runs away or part of the gear is in the air. Stock wheel brakes take an
+    /// Autobrake for a roll on the ground: holds a deceleration with the wheel brakes, lets them go when
+    /// the nose dips or part of the gear is in the air and halves it when the heading runs away. Stock wheel brakes take an
     /// analog command wheel by wheel and the Brakes group is left alone; a vessel without them has its
     /// Brakes group pulsed on and off to the same average. The pilot's brakes always win.
     /// </summary>
@@ -27,6 +27,7 @@ namespace ApproachAutopilot
         const double AlwaysOff = 0.05;      // and below which it stays off
         const double RetryTime = 0.5;       // s before asking again a group that did not switch
         const double LimitTime = 2.0;       // s at full command and short of the target before logging it
+        const double YawEase = 0.5;         // share of the deceleration kept while the heading runs away
 
         readonly Vessel vessel;
         readonly List<ModuleWheelBrakes> brakes = new List<ModuleWheelBrakes>();
@@ -76,7 +77,7 @@ namespace ApproachAutopilot
             if (guard != Protection)
             {
                 Protection = guard;
-                Debug.Log(Tag + (guard == Guard.None ? "protection over" : "easing off: " + GuardText(guard)) + State(speed));
+                Debug.Log(Tag + (guard == Guard.None ? "protection over" : (guard == Guard.Yaw ? "half braking: " : "brakes off: ") + GuardText(guard)) + State(speed));
             }
             if (pilot)
             {
@@ -84,20 +85,24 @@ namespace ApproachAutopilot
                 return;
             }
 
-            if (guard != Guard.None)
+            // wheels in the air or the nose dipping: brakes off; heading running away: half the
+            // deceleration, because letting go altogether keeps the aircraft fast where it is hard to hold
+            bool let_go = guard == Guard.Wheels || guard == Guard.Nose;
+            if (let_go)
             {
                 Command = Math.Max(0.0, Command - RampDown * dt);
                 hold = GuardHold;
             }
             else
             {
+                double wanted = guard == Guard.Yaw ? target * YawEase : target;
                 double k = Pulsed ? gain * PulsedGain : gain;
-                double rate = Math.Max(-RampDown, Math.Min(RampUp, k * (target - Decel)));
+                double rate = Math.Max(-RampDown, Math.Min(RampUp, k * (wanted - Decel)));
                 Command = Math.Max(0.0, Math.Min(1.0, Command + rate * dt));
                 hold = Math.Max(0.0, hold - dt);
             }
             if (Pulsed)
-                Pulse(guard != Guard.None || hold > 0.0, dt);
+                Pulse(let_go || hold > 0.0, dt);
             else
                 Write((float)Command);
 
@@ -259,7 +264,7 @@ namespace ApproachAutopilot
                 (PilotBraking ? " (pilot)" : Protection != Guard.None ? " (" + GuardText(Protection) + ")" : "");
         }
 
-        /// <summary>For the telemetry: command, a = analog or p = pulsed, then b = pilot braking, w/n/y = protection.</summary>
+        /// <summary>For the telemetry: command, a = analog or p = pulsed, then b = pilot braking, w/n = off for wheels or nose, y = halved for yaw.</summary>
         public string Code()
         {
             return Command.ToString("0.00") + (Pulsed ? "p" : "a") +
