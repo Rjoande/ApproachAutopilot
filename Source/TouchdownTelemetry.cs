@@ -44,6 +44,16 @@ namespace ApproachAutopilot
         float show_until;
         static GUIStyle style, shadow;
 
+        /// <summary>Switched off: forgets the vessel, so that switching it on again starts as on a new one.</summary>
+        public void Stop()
+        {
+            if (recording)
+                Debug.Log(Tag + "end: switched off");
+            vessel_id = Guid.Empty;
+            recording = false;
+            show_until = 0.0f;
+        }
+
         public void FixedUpdate(Vessel v, ApproachController apr, double known_gear)
         {
             if (v.id != vessel_id)

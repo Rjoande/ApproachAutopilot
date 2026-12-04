@@ -7,7 +7,15 @@ or Cruise Flight keeps flying; at localizer capture it takes over, tracks
 localizer and glideslope and flies the approach down to the decision
 height. Optional APR speed control flies the throttle down to the speed
 you set for the decision height. Flare, touchdown and braking stay with
-you.
+you, unless you switch on Autoland (off by default): flare or Navy-style
+touchdown, rollout on the centerline, autobrake, go-around on a high
+bounce.
+
+Ground assist (on by default, with Fly-By-Wire or Cruise Flight
+selected) keeps the aircraft straight on the take-off run and on the
+landing roll, with an optional autobrake. The ground part is tuned for
+tricycle gear: on a taildragger, or if a craft weaves on the runway,
+switch Rollout and Ground assist off for that craft.
 
 Formerly AtmosphereApproach: if GameData/AtmosphereApproach is still
 installed, delete it (Approach Autopilot stays disabled until you do).

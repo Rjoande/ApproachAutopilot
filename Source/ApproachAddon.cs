@@ -126,12 +126,17 @@ namespace ApproachAutopilot
 
         void OnGUI()
         {
-            if (!ui_hidden)
+            if (!ui_hidden && ApproachController.telemetry)
                 telemetry.OnGUI();
         }
 
         void FixedUpdate()
         {
+            if (!ApproachController.telemetry)
+            {
+                telemetry.Stop();
+                return;
+            }
             Vessel v = FlightGlobals.ActiveVessel;
             global::AtmosphereAutopilot.AtmosphereAutopilot aa = global::AtmosphereAutopilot.AtmosphereAutopilot.Instance;
             if (v == null || aa == null)

@@ -528,6 +528,10 @@ namespace ApproachAutopilot
         [GlobalSerializable("autoland_y")]
         public float AutolandTop { get { return autoland_window.Top; } set { autoland_window.Top = value; } }
 
+        // Take-off and landing recording, in KSP.log and on screen: read by ApproachAddon.
+        [GlobalSerializable("telemetry")]
+        internal static bool telemetry = false;
+
         bool show_advanced = false;
         bool shrink_window = false;
 
@@ -1741,6 +1745,7 @@ namespace ApproachAutopilot
             use_radar_dh = GUILayout.Toggle(use_radar_dh, "Decision height on radar altitude", GUIStyles.toggleButtonStyle);
             DrawNumber("GS capture speed margin (%)", ref gs_speed_margin, "G3");
             DrawNumber("speed envelope decel (m/s2)", ref speed_decel, "G3");
+            telemetry = GUILayout.Toggle(telemetry, telemetry ? "Telemetry: on (KSP.log and screen)" : "Telemetry: off", GUIStyles.toggleButtonStyle);
         }
 
         internal static void DrawNumber(string label, ref double value, string format)

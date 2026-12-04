@@ -2,9 +2,9 @@
 
 *Formerly AtmosphereApproach.*
 
-This mod is an add-on for [AtmosphereAutopilot](https://github.com/Boris-Barboris/AtmosphereAutopilot) replicating an **APR** (ILS approach) mode: using reflection on [NavInstruments](https://github.com/linuxgurugamer/NavInstruments) for runway selection and flight parameters, the AP captures the localizer and the glideslope, and flies the approach down to the decision height, where it hands the plane back to you for the flare, the touchdown and the braking. Like the APR button on a general-aviation autopilot panel.
+This mod is an add-on for [AtmosphereAutopilot](https://github.com/Boris-Barboris/AtmosphereAutopilot) replicating an **APR** (ILS approach) mode: using reflection on [NavInstruments](https://github.com/linuxgurugamer/NavInstruments) for runway selection and flight parameters, the AP captures the localizer and the glideslope, and flies the approach down to the decision height, where it hands the plane back to you for the flare, the touchdown and the braking. Like the APR button on a general-aviation autopilot panel. With **Autoland** switched on it goes on to the runway instead: flare, touchdown, rollout on the centerline and braking. And on the wheels, where AtmosphereAutopilot does nothing, **Ground assist** keeps the aircraft straight on the take-off run and on the landing roll.
 
-> **Status: 1.1.** The approach is flown end to end (localizer intercept and tracking, glideslope descent, hand-over at minimums), with optional approach speed control. Tuning feedback on the [forum thread](https://forum.kerbalspaceprogram.com/topic/231869-1125-approach-autopilot-landing-controller-for-atmosphereautopilot/) is welcome.
+> **Status: 1.2.** The approach is flown end to end (localizer intercept and tracking, glideslope descent, hand-over at minimums), with optional approach speed control, optional autoland and a ground assist for the runway. The ground part is new and tuned on tricycle-gear jets (see *Known limits*). Tuning feedback on the [forum thread](https://forum.kerbalspaceprogram.com/topic/231869-1125-approach-autopilot-landing-controller-for-atmosphereautopilot/) is welcome.
 
 ## How it works
 
@@ -20,7 +20,9 @@ What it does:
 - **Minimums**: at the decision height the autopilot announces it and hands the aircraft back to Fly-By-Wire (or switches the master off, by option).
 - Too close, above the glideslope or flying away from the runway: no capture, with the reason and an intercept hint shown in the window. Realistic, like a real APR mode: fly out and re-intercept.
 - **Speed**: optional APR speed control slows the aircraft down along the approach to the speed you want at the decision height (throttle only). Off by default: the throttle stays yours, and the window still shows the suggested speed for hand-flown approaches. Propeller and rotor aircraft fly the approach the same way.
-- Later: autoland (flare and rollout), automatic vectors-to-final, go-around, and an unpowered / steep glide profile for shuttle-style landings.
+- **Autoland** (optional, off by default): below the decision height APR flies on to the runway, with a flare (*Air Force style*) or without (*Navy style*), lowers the nose, keeps the centerline and brakes down to taxi speed or to a full stop. A high bounce is answered with a go-around.
+- **Ground assist** (on by default): with Fly-By-Wire or Cruise Flight selected, rudder and wheel steering hold the runway centerline, or a straight line anywhere else, on the take-off run and on the landing roll after a hand-flown landing. Optional autobrake.
+- Later: automatic vectors-to-final, go-around on command, and an unpowered / steep glide profile for shuttle-style landings.
 
 ## Requirements
 
@@ -51,7 +53,7 @@ By hand: drop the `ApproachAutopilot` folder into `GameData`, so you end up with
 2. **Arm.** Press **APR** (button or hotkey). The state reads *ARMED* and the line below says what APR is waiting for: *waiting LOC*, *too close* (fly out beyond the minimum final distance and re-intercept), or *intercept angle* (you are flying away from the runway). Like a real APR mode it does not go looking for the beam: whoever was flying keeps flying until capture.
 3. **Localizer.** When the localizer deviation enters the capture band (2 degrees by default) APR selects itself in the manager, takes over from Cruise Flight / Fly-By-Wire, turns onto the centerline and holds the altitude it had at capture. The window shows the commanded heading and vertical speed and *below GS* with the current deviation.
 4. **Glideslope.** When the beam comes down to you (within 0.35 degrees, from below) APR starts the descent and tracks localizer and glideslope together. Capture from above is refused by default: get below the beam and re-arm, or enable *Allow GS capture from above* under *Advanced*.
-5. **Minimums.** At the decision height (30 m above the runway by default, or the radar altitude if lower) the screen says *MINIMUMS - autopilot disconnected* and Fly-By-Wire gets the aircraft, with its AoA and G moderation to help the flare. Throttle, flare, touchdown and brakes are yours.
+5. **Minimums.** At the decision height (60 m above the runway by default, or the radar altitude if lower) the screen says *MINIMUMS - autopilot disconnected* and Fly-By-Wire gets the aircraft, with its AoA and G moderation to help the flare. Throttle, flare, touchdown and brakes are yours, unless *Autoland* is on (see below).
 
 Losing the localizer (beyond three times the capture band) hands the aircraft back to Cruise Flight / Fly-By-Wire with APR still armed; losing the glideslope goes back to localizer tracking with altitude hold at the current altitude. Pressing APR again disarms at any time; while APR is flying, selecting another controller in the manager or switching the master off disarms too. An armed APR survives a master off and switches it back on at capture.
 
@@ -61,9 +63,40 @@ The window always shows your speed, the suggested speed and how far off you are 
 
 The throttle is not touched by default, like a general-aviation autopilot without autothrottle. Tick *APR speed control* to have APR fly the throttle to the suggested speed from localizer capture on, through AtmosphereAutopilot's thrust controller (jets and rockets: it has no model for propellers or rotors). Throttle only: airbrakes stay yours. If the aircraft is too fast to slow down in time, glideslope capture is held off (*too fast for GS*) while APR keeps the altitude on the localizer and slows down; if it is still too fast when the beam comes down, the approach is lost, like a real one flown high and fast. The window also says who has the throttle: *APR*, *AA* or *pilot*.
 
+### Autoland
+
+Off by default, per craft: the **Autoland** button in the Approach window, with *settings* next to it for the Autoland window. With it on, *MINIMUMS* is only a call and APR keeps flying:
+
+1. **Final.** Below the decision height APR stays on localizer and glideslope with small bank angles, trusting the ground it sees below (radar) over the published runway elevation.
+2. **Flare** (*Flare: on*, Air Force style): the descent is slowed down to about 0.6 m/s at touchdown. With *Flare: off* (Navy style) the glideslope is flown all the way to the deck. With *APR speed control* on, **RETARD** brings the throttle to idle at the start of the flare, or at touchdown in Navy style.
+3. **Touchdown.** APR keeps the elevator where it was and eases it off as the nose comes down (2 deg/s at most), wings level. A small hop is ridden out, a higher bounce is flared again, and above 10 m APR calls *GO AROUND*: full throttle, straight ahead to 300 m, then the aircraft goes back to Cruise Flight or Fly-By-Wire with APR armed for another approach (or *flare again*, by option).
+4. **Rollout.** With the nose wheel down APR holds the centerline with rudder and wheel steering and brakes at 3 m/s2 (*autobrake*, 0 = off) down to 15 m/s, where it says *TAXI SPEED* and hands the aircraft back. With *Rollout ends: full stop* it brakes to a standstill and leaves the parking brake on (*ROLLOUT COMPLETE*). An aircraft that leaves the runway sideways is always braked to a stop, harder.
+
+The autobrake applies the stock wheel brakes partially, wheel by wheel, without touching the Brakes action group: airbrakes and spoilers assigned to it stay yours. It eases off if the nose dips, the heading runs away or part of the gear is in the air. Hold the brake key and the brakes are yours at full strength. On landing gear without stock brakes (some part mods) APR taps the Brakes group on and off instead, and everything assigned to that group pulses with it.
+
+Autoland needs to know how high the root part sits above the wheels (**gear height**) and the pitch at rest (**ground pitch**): both are measured by themselves when the craft sits still on the runway at launch. If the Autoland window says *gear height not measured*, park and press *Set gear height*. Where a runway definition puts the glideslope antenna right on the threshold, move the **aim point** down the runway in the same window (saved per runway). If the elevator sits at its stop on final, APR warns you: raise the *speed at DH*.
+
+### Ground assist
+
+On by default, per craft: the **Ground assist** button in the Approach window, with *settings* next to it. It works with the AtmosphereAutopilot master on and Fly-By-Wire or Cruise Flight selected, and only on the wheels:
+
+- **Take-off run.** From a standstill, when the throttle goes above 75%, it engages on the runway under the wheels (*GND: runway track SC09*) or, away from any runway NavInstruments knows, on a straight line ahead (*GND: track hold 092*). It lets go at lift-off. Cut the throttle and it keeps the same line through the rejected take-off.
+- **Landing roll.** After a hand-flown landing, or an approach ended at minimums, it engages at touchdown and lets go below 15 m/s (*GND: released*).
+- It never engages while taxiing. Rudder, steering or ailerons you deflect are yours while you hold them; pitch is always yours.
+- **Autobrake** (off by default): the same autobrake on the landing roll and, harder (6 m/s2), on a rejected take-off.
+
+Two hotkeys in AtmosphereAutopilot's *Hotkeys manager*, unassigned by default: *GND assist on/off* and *GND track here* (engage now, without waiting for the throttle; during a run, realign the line).
+
+### Known limits
+
+- Rollout, Ground assist and the autobrake are tuned for **tricycle gear**. On a taildragger the ground steering weaves and the autobrake waits for the tail wheel: keep *Rollout* and *Ground assist* off for that craft and brake by hand.
+- Aircraft with the main gear very close to the centre of mass can weave on the runway, more and more on some of them. If yours does, switch *Rollout* and *Ground assist* off for that craft.
+- A full rudder kick at speed during a Ground assist take-off run is answered sharply when you let go: on a narrow gear it can put a wing on the ground. Steer gently.
+- Reporting a problem on the runway? Switch on *Telemetry* under *Advanced* in the Approach window, repeat the run and attach `KSP.log`: every take-off and landing is recorded there, and the live numbers show under the altimeter.
+
 ### Options
 
-Main window: *decision height* (per craft), *LOC capture*, *GS capture*, *min final DME*, *APR speed control*, *speed at DH* (per craft), *Minimums: master off*. Under *Advanced*: maximum intercept angle, lateral time constant and look-ahead limits, height and vertical-speed gains, flight-path-angle margin, director strength multiplier, glideslope capture from above, decision height on radar altitude, GS capture speed margin and speed envelope deceleration. Everything is saved in AtmosphereAutopilot's own settings files (`Global_settings.txt` and the per-craft `designs/` files).
+Main window: *decision height* (per craft), *LOC capture*, *GS capture*, *min final DME*, *APR speed control*, *speed at DH* (per craft), *Minimums: master off*, *Autoland* and *Ground assist* (per craft). Under *Advanced*: maximum intercept angle, lateral time constant and look-ahead limits, height and vertical-speed gains, flight-path-angle margin, director strength multiplier, glideslope capture from above, decision height on radar altitude, GS capture speed margin, speed envelope deceleration and the *Telemetry* switch. The Autoland and Ground assist windows have their own settings (per craft) and their own *Advanced* section with the ground gains (global). Everything is saved in AtmosphereAutopilot's own settings files (`Global_settings.txt` and the per-craft `designs/` files).
 
 ## Building
 
