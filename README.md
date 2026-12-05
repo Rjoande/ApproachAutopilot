@@ -106,4 +106,8 @@ Main window: *decision height* (per craft), *LOC capture*, *GS capture*, *min fi
 
 GPL-3.0, see [LICENSE](LICENSE). Approach Autopilot links against AtmosphereAutopilot (GPL-3.0) and extends its classes. NavInstruments is accessed at run time by reflection only; nothing from either mod is redistributed.
 
-Credits: Boris-Barboris and contributors for AtmosphereAutopilot; kujuman, Ser and linuxgurugamer for NavInstruments.
+## Credits
+
+Author: Rjoande. Built with the help of Claude Code.
+
+Boris-Barboris and contributors for AtmosphereAutopilot; kujuman, Ser and linuxgurugamer for NavInstruments.
