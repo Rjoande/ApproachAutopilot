@@ -29,3 +29,24 @@ NavInstruments.
 
 License: GPL-3.0 (see LICENSE in the repository).
 Source and issues: https://github.com/Rjoande/ApproachAutopilot
+
+Sending logs and screenshots
+----------------------------
+Found a bug? Zip the files and upload the archive here (no account
+needed):
+  https://www.dropbox.com/request/3yix5g4b6kxagxwebn10
+Name the zip ApproachAutopilot_<issue number or forum nick>.zip (for
+example ApproachAutopilot_issue12.zip) and mention it in your issue or
+forum post.
+
+Useful files: KSP.log from the KSP folder (for a problem at take-off or
+landing, switch on Telemetry under Advanced in the Approach window and
+repeat the flight first); GameData/AtmosphereAutopilot/Global_settings.txt
+and GameData/AtmosphereAutopilot/designs/<craft name>.txt; the .craft
+file and the name of the runway; screenshots (F1). Quit KSP before
+zipping, so the logs are complete.
+
+Privacy: logs contain the paths of your KSP install, which on Windows
+usually include your user name. Edit them out if you prefer. Dropbox
+asks for a name and an email before uploading: a nickname is fine. Files
+are deleted once the issue is closed.
