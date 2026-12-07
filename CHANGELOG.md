@@ -3,15 +3,14 @@
 ## [Unreleased]
 
 ### Changed
-- **Rollout and Ground assist** hold the line more steadily: gentler wheel steering, more rudder damping, and heading corrections that never turn harder than a set sideways acceleration.
-- **Ground assist** keeps the wings level on the take-off run too, from the second flight of a craft on.
-- While a line is held, the **pilot's wheel steering fades with speed** like the autopilot's own (switch under *Advanced*).
-- **Autobrake** halves the braking when the heading runs away, instead of letting the brakes go.
-- Gear height and ground pitch are also measured on a craft parked on level ground that is no longer in prelaunch.
+- Rollout and Ground assist hold the line more steadily; while a line is held the pilot's wheel steering fades with speed (switch under *Advanced*).
+- Ground assist keeps the wings level on the take-off run too, from the second flight of a craft on.
+- Autobrake halves the braking when the heading runs away, instead of releasing the brakes.
+- Gear height and ground pitch are also measured when the craft is parked on level ground, not only at launch.
 
 ### Fixed
 - Ground assist no longer drops the line on a short hop during the take-off run.
-- No more NavInstruments error in the log when leaving the flight scene.
+- Leaving the flight scene no longer logs a NavInstruments error.
 
 ## v1.2.0
 
