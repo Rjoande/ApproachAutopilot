@@ -93,7 +93,7 @@ Two hotkeys in AtmosphereAutopilot's *Hotkeys manager*, unassigned by default: *
 - Rollout, Ground assist and the autobrake are tuned for **tricycle gear**. On a taildragger the ground steering weaves and the autobrake waits for the tail wheel: keep *Rollout* and *Ground assist* off for that craft and brake by hand.
 - Aircraft with the main gear very close to the centre of mass can weave on the runway, more and more on some of them. If yours does, switch *Rollout* and *Ground assist* off for that craft.
 - A full rudder kick at speed during a Ground assist take-off run is answered sharply when you let go: on a narrow gear it can put a wing on the ground. Steer gently.
-- Reporting a problem on the runway? Switch on *Telemetry* under *Advanced* in the Approach window, repeat the run and attach `KSP.log`: every take-off and landing is recorded there, and the live numbers show under the altimeter.
+- Reporting a problem on the runway? Switch on *Telemetry* under *Advanced* in the Approach window, repeat the run and attach `KSP.log`: every take-off and landing is recorded there, and the live numbers show under the altimeter. See *Sending logs and screenshots* below.
 
 ### Options
 
@@ -102,6 +102,29 @@ Main window: *decision height* (per craft), *LOC capture*, *GS capture*, *min fi
 ## Building
 
 `dotnet build -c Release` in `Source/` (SDK-style project, .NET Framework 4.7.2). Reference assemblies are taken from the KSP install set by the `KspRoot` property; the build copies the DLL into `GameData/ApproachAutopilot/Plugins/`.
+
+## Sending logs and screenshots
+
+If a bug is hard to describe, files help more than words. Zip them and upload the archive here — no account needed:
+
+**https://www.dropbox.com/request/3yix5g4b6kxagxwebn10**
+
+Name the zip `ApproachAutopilot_<issue number or forum nick>.zip` (for example `ApproachAutopilot_issue12.zip`) and mention it in your issue or forum post.
+
+Useful files, in order of importance:
+
+- `KSP.log`, in the KSP folder. For a problem at take-off or landing, switch on *Telemetry* first (under *Advanced* in the Approach window) and repeat the flight;
+- `GameData/AtmosphereAutopilot/Global_settings.txt` and `GameData/AtmosphereAutopilot/designs/<craft name>.txt`, where Approach Autopilot keeps its settings;
+- the `.craft` file of the aircraft (`saves/<save name>/Ships/SPH/`), and the name of the runway;
+- screenshots (F1, saved in `Screenshots/`), with the Approach window open;
+- `Player.log`:
+  - Windows: `%USERPROFILE%\AppData\LocalLow\Squad\Kerbal Space Program\Player.log`
+  - Linux: `~/.config/unity3d/Squad/Kerbal Space Program/Player.log`
+  - macOS: `~/Library/Logs/Unity/Player.log`
+
+Please reproduce the problem in a fresh game session first, then quit KSP before zipping, so the logs are complete.
+
+**Privacy.** Logs contain the paths of your KSP install, which on Windows usually include your user name. Edit them out if you prefer; it does not affect the diagnosis. Dropbox asks for a name and an email before uploading: a nickname is fine. Files are deleted once the issue is closed.
 
 ## License
 
