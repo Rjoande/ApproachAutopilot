@@ -72,9 +72,9 @@ Off by default, per craft: the **Autoland** button in the Approach window, with 
 3. **Touchdown.** APR keeps the elevator where it was and eases it off as the nose comes down (2 deg/s at most), wings level. A small hop is ridden out, a higher bounce is flared again, and above 10 m APR calls *GO AROUND*: full throttle, straight ahead to 300 m, then the aircraft goes back to Cruise Flight or Fly-By-Wire with APR armed for another approach (or *flare again*, by option).
 4. **Rollout.** With the nose wheel down APR holds the centerline with rudder and wheel steering and brakes at 3 m/s2 (*autobrake*, 0 = off) down to 15 m/s, where it says *TAXI SPEED* and hands the aircraft back. With *Rollout ends: full stop* it brakes to a standstill and leaves the parking brake on (*ROLLOUT COMPLETE*). An aircraft that leaves the runway sideways is always braked to a stop, harder.
 
-The autobrake applies the stock wheel brakes partially, wheel by wheel, without touching the Brakes action group: airbrakes and spoilers assigned to it stay yours. It eases off if the nose dips, the heading runs away or part of the gear is in the air. Hold the brake key and the brakes are yours at full strength. On landing gear without stock brakes (some part mods) APR taps the Brakes group on and off instead, and everything assigned to that group pulses with it.
+The autobrake applies the stock wheel brakes partially, wheel by wheel, without touching the Brakes action group: airbrakes and spoilers assigned to it stay yours. It lets go if the nose dips or part of the gear is in the air, and brakes half as hard if the heading runs away. Hold the brake key and the brakes are yours at full strength. On landing gear without stock brakes (some part mods) APR taps the Brakes group on and off instead, and everything assigned to that group pulses with it.
 
-Autoland needs to know how high the root part sits above the wheels (**gear height**) and the pitch at rest (**ground pitch**): both are measured by themselves when the craft sits still on the runway at launch. If the Autoland window says *gear height not measured*, park and press *Set gear height*. Where a runway definition puts the glideslope antenna right on the threshold, move the **aim point** down the runway in the same window (saved per runway). If the elevator sits at its stop on final, APR warns you: raise the *speed at DH*.
+Autoland needs to know how high the root part sits above the wheels (**gear height**) and the pitch at rest (**ground pitch**): both are measured by themselves when the craft sits still on the runway at launch, or the first time it is parked on level ground. If the Autoland window says *gear height not measured*, park and press *Set gear height*. Where a runway definition puts the glideslope antenna right on the threshold, move the **aim point** down the runway in the same window (saved per runway). If the elevator sits at its stop on final, APR warns you: raise the *speed at DH*.
 
 ### Ground assist
 
@@ -82,7 +82,8 @@ On by default, per craft: the **Ground assist** button in the Approach window, w
 
 - **Take-off run.** From a standstill, when the throttle goes above 75%, it engages on the runway under the wheels (*GND: runway track SC09*) or, away from any runway NavInstruments knows, on a straight line ahead (*GND: track hold 092*). It lets go at lift-off. Cut the throttle and it keeps the same line through the rejected take-off.
 - **Landing roll.** After a hand-flown landing, or an approach ended at minimums, it engages at touchdown and lets go below 15 m/s (*GND: released*).
-- It never engages while taxiing. Rudder, steering or ailerons you deflect are yours while you hold them; pitch is always yours.
+- It keeps the wings level on both runs (on take-off from the second flight of a craft on) and never engages while taxiing.
+- Rudder, steering or ailerons you deflect are yours while you hold them, but on a held line your wheel steering fades with speed like the autopilot's (*Pilot steering* under *Advanced*). Pitch is always yours.
 - **Autobrake** (off by default): the same autobrake on the landing roll and, harder (6 m/s2), on a rejected take-off.
 
 Two hotkeys in AtmosphereAutopilot's *Hotkeys manager*, unassigned by default: *GND assist on/off* and *GND track here* (engage now, without waiting for the throttle; during a run, realign the line).
