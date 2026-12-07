@@ -31,6 +31,7 @@ namespace ApproachAutopilot
 
         FlightModel imodel;
         DirectorController dir_c;
+        PitchAngularVelocityController pitch_c;
         ProgradeThrustController thrust_c;
         StandardFlyByWire fbw;
         CruiseController cruise;
@@ -47,6 +48,7 @@ namespace ApproachAutopilot
         {
             imodel = modules[typeof(FlightModel)] as FlightModel;
             dir_c = modules[typeof(DirectorController)] as DirectorController;
+            pitch_c = modules[typeof(PitchAngularVelocityController)] as PitchAngularVelocityController;
             thrust_c = modules[typeof(ProgradeThrustController)] as ProgradeThrustController;
             fbw = modules[typeof(StandardFlyByWire)] as StandardFlyByWire;
             cruise = modules[typeof(CruiseController)] as CruiseController;
@@ -95,6 +97,7 @@ namespace ApproachAutopilot
             {
                 state = ApproachState.Armed;
                 gate = "";
+                v_backstop = 0.0;
                 Debug.Log(Tag + "armed on " + rwy.shortID);
             }
             MessageManager.post_status_message("APR armed on " + rwy.shortID + " - waiting for LOC");
@@ -184,6 +187,9 @@ namespace ApproachAutopilot
             landed_contact = false;
             pitch_limit_time = 0.0;
             pitch_limit_warned = false;
+            stop_time = sink_time = 0.0;
+            SinkingAtStop = LowSpeed = false;
+            raised_warned = backstop_warned = low_speed_warned = false;
             excursion = false;
             throttle_count = 0;
         }
@@ -206,31 +212,28 @@ namespace ApproachAutopilot
         #region Parameters
 
         [VesselSerializable("decision_height")]
-        [AutoGuiAttr("decision height (m)", true, "G4")]
         public double decision_height = 60.0;
 
         [GlobalSerializable("loc_capture_deg")]
-        [AutoGuiAttr("LOC capture (deg)", true, "G3")]
         public double loc_capture_deg = 2.0;
 
         [GlobalSerializable("gs_capture_deg")]
-        [AutoGuiAttr("GS capture (deg)", true, "G3")]
         public double gs_capture_deg = 0.35;
 
         [GlobalSerializable("min_final_dme")]
-        [AutoGuiAttr("min final DME (m)", true, "G5")]
         public double min_final_dme = 5000.0;
 
         [GlobalSerializable("apr_speed_control")]
-        [AutoGuiAttr("APR speed control", true)]
         public bool apr_speed_control = false;
 
         [VesselSerializable("vref")]
-        [AutoGuiAttr("speed at DH (m/s)", true, "G4")]
         public double vref = 80.0;
 
+        // "auto": fly the advised speed (minimum speed estimate plus margin) instead of the number above.
+        [VesselSerializable("vref_auto")]
+        public bool vref_auto = false;
+
         [GlobalSerializable("handover_master_off")]
-        [AutoGuiAttr("Minimums: master off (else FBW)", true)]
         public bool handover_master_off = false;
 
         // Advanced parameters: serialized like the others, drawn by hand behind the "Advanced" toggle.
@@ -269,6 +272,18 @@ namespace ApproachAutopilot
 
         [GlobalSerializable("speed_decel")]
         public double speed_decel = 1.0;
+
+        // Minimum speed protection: margin over the estimated minimum speed, and whether APR acts on it
+        // (speed never below it, raised at the elevator stop) or only shows it.
+        [GlobalSerializable("min_speed_margin")]
+        public double min_speed_margin = 10.0;      // percent
+
+        [GlobalSerializable("min_speed_protect")]
+        public bool min_speed_protect = true;
+
+        // Below go_around_height: go around when the glideslope is lost downwards or the aircraft sinks at its lift limit.
+        [GlobalSerializable("low_go_around")]
+        public bool low_go_around = true;
 
         // Autoland, drawn by AutolandWindow. Flare on = "Air Force style", off = "Navy style" (no flare).
         [VesselSerializable("autoland")]
@@ -668,6 +683,7 @@ namespace ApproachAutopilot
             wheels.Update(vessel);
             on_wheels = wheels.OnWheels(vessel) || (landed_contact && vessel.LandedOrSplashed);
             other_contact = vessel.LandedOrSplashed && !on_wheels;
+            UpdateMinSpeed();
             nav = NavBridge.Update();
             RunwayInfo rwy = NavBridge.SelectedRunway;
             if (!nav.valid || rwy == null)
@@ -793,25 +809,37 @@ namespace ApproachAutopilot
 
         double loc_capture_speed;   // m/s, base speed on the approach when AA's speed control is off
 
-        /// <summary>Highest speed that still slows down to vref at the decision height, decelerating at speed_decel.</summary>
+        /// <summary>Highest speed that still slows down to the speed at DH by the decision height, decelerating at speed_decel.</summary>
         double SpeedEnvelope()
         {
             // DME is measured from the glideslope antenna, where the beam starts: the beam reaches DH at DH / sin(gs) from it
             double to_dh = Math.Max(0.0, nav.dme - decision_height / Math.Sin(Math.Max(nav.glideslope, 0.5) * Deg2Rad));
-            return Math.Sqrt(vref * vref + 2.0 * Math.Max(speed_decel, 0.0) * to_dh);
+            double v_dh = SpeedAtDH;
+            return Math.Sqrt(v_dh * v_dh + 2.0 * Math.Max(speed_decel, 0.0) * to_dh);
         }
 
-        /// <summary>Speed to fly now: AA's setpoint (or the speed at localizer capture) capped by the envelope, never below vref.</summary>
+        /// <summary>Speed the approach was flown at before the envelope: AA's setpoint, or the speed at localizer capture.</summary>
+        double BaseSpeed()
+        {
+            if (thrust_c.spd_control_enabled)
+                return thrust_c.setpoint.mps();
+            if (state != ApproachState.Off && state != ApproachState.Armed)
+                return loc_capture_speed;
+            return vessel.srfSpeed;
+        }
+
+        /// <summary>Speed to fly now: the base speed capped by the envelope, never below the speed at DH nor the minimum speed here.</summary>
         double TargetSpeed()
         {
-            double v_base;
-            if (thrust_c.spd_control_enabled)
-                v_base = thrust_c.setpoint.mps();
-            else if (state != ApproachState.Off && state != ApproachState.Armed)
-                v_base = loc_capture_speed;
-            else
-                v_base = vessel.srfSpeed;
-            return Math.Max(vref, Math.Min(v_base, SpeedEnvelope()));
+            return Math.Max(Math.Max(SpeedAtDH, FloorSpeed), Math.Min(BaseSpeed(), SpeedEnvelope()));
+        }
+
+        /// <summary>The target is the minimum speed, not the pilot's own number.</summary>
+        bool TargetAtMinSpeed(double target)
+        {
+            double limit = Math.Max(SpeedAtDH, FloorSpeed);
+            bool raised = vref_auto ? min_speed_valid : limit > vref;
+            return raised && target <= limit + 0.01;
         }
 
         /// <summary>Glideslope capture refused while APR flies the throttle and the energy cannot be lost by DH.</summary>
@@ -897,6 +925,150 @@ namespace ApproachAutopilot
             double idle = Common.Clamp(idle_throttle / 100.0, 0.0, 1.0);
             return (float)(retard_from + (idle - retard_from) * k);
         }
+
+        #endregion
+
+        #region Minimum speed
+
+        // Lowest speed that still holds level flight at AA's angle of attack limit: here (v_min) and in the
+        // air of the runway (v_min_dh). No estimate on the ground, early in a flight, or while AA has no limit
+        // of its own (moderation off, g limit in the way, model not learnt yet).
+        const double MinSpeedFilter = 3.0;      // s
+        const double MinSpeedFlight = 10.0;     // s in the air before the estimate counts
+        const double MinSpeedHold = 5.0;        // s the last estimate outlives a gap
+        const double DensityPeriod = 0.5;       // s between two readings of the air density
+
+        double v_min, v_min_dh, lift_margin;
+        bool min_speed_valid;
+        double flight_time, min_speed_gap, min_speed_clock = -1.0, density_clock, density_ratio = 1.0;
+
+        double v_backstop;          // m/s, speed raised at the elevator stop: kept until the landing or a disarm
+
+        internal bool MinSpeedValid { get { return min_speed_valid; } }
+        internal double MinSpeedHere { get { return v_min; } }
+        internal double LiftMargin { get { return lift_margin; } }      // lift at the limit over lift needed
+
+        double Margin { get { return 1.0 + Common.Clamp(min_speed_margin, 0.0, 50.0) / 100.0; } }
+
+        /// <summary>Advised speed at the decision height, 0 without an estimate.</summary>
+        internal double AdvisedSpeed { get { return min_speed_valid ? v_min_dh * Margin : 0.0; } }
+
+        /// <summary>Speed APR does not go below at this altitude, 0 when nothing asks for one.</summary>
+        double FloorSpeed
+        {
+            get { return Math.Max(min_speed_valid && min_speed_protect ? v_min * Margin : 0.0, v_backstop); }
+        }
+
+        /// <summary>The speed at DH in use: the pilot's number, raised to the advised one (or replaced by it, in auto).</summary>
+        double SpeedAtDH
+        {
+            get
+            {
+                double v = vref;
+                if (min_speed_valid && vref_auto)
+                    v = AdvisedSpeed;
+                else if (min_speed_valid && min_speed_protect)
+                    v = Math.Max(vref, AdvisedSpeed);
+                return Math.Max(v, v_backstop);
+            }
+        }
+
+        /// <summary>Once per physics frame, whoever flies: both estimates, low-passed.</summary>
+        void UpdateMinSpeed()
+        {
+            double dt = Time.fixedTime - min_speed_clock;
+            if (dt <= 0.0)
+                return;
+            min_speed_clock = Time.fixedTime;
+            dt = Math.Min(dt, 0.5);
+            if (vessel.LandedOrSplashed || on_wheels)
+            {
+                flight_time = 0.0;
+                min_speed_valid = false;
+                return;
+            }
+            flight_time += dt;
+
+            double v = imodel.surface_v_magnitude;
+            double lift_max = dir_c.max_lift_acceleration(ControlUtils.PITCH);
+            double lift_need = (imodel.gravity_acc + imodel.noninert_acc).magnitude;
+            // AA's limit must be the angle of attack one: its g limit says nothing about the wing
+            bool g_limited = pitch_c.moderate_g && pitch_c.res_equilibr_v_upper == pitch_c.max_g_v;
+            bool fresh = imodel.Active && pitch_c.Active && flight_time >= MinSpeedFlight && v > 1.0 && lift_need > 0.1 &&
+                pitch_c.res_max_aoa < 10.0f && !g_limited && !double.IsNaN(lift_max) && !double.IsInfinity(lift_max) && lift_max > 0.5;
+            double here = fresh ? v * Math.Sqrt(lift_need / lift_max) : 0.0;
+            if (!fresh || here < 0.2 * v || here > 2.0 * v)
+            {
+                min_speed_gap += dt;
+                if (min_speed_gap > MinSpeedHold)
+                    min_speed_valid = false;
+                return;
+            }
+
+            density_clock -= dt;
+            if (density_clock <= 0.0)
+            {
+                density_clock = DensityPeriod;
+                density_ratio = DensityRatio();
+            }
+            double at_runway = here * Math.Sqrt(density_ratio);
+            double k = min_speed_valid ? Math.Min(1.0, dt / MinSpeedFilter) : 1.0;
+            v_min += (here - v_min) * k;
+            v_min_dh += (at_runway - v_min_dh) * k;
+            lift_margin += (lift_max / lift_need - lift_margin) * k;
+            min_speed_valid = true;
+            min_speed_gap = 0.0;
+        }
+
+        /// <summary>Air density here over the density at the elevation of the tuned runway, 1 without a runway.</summary>
+        double DensityRatio()
+        {
+            CelestialBody body = vessel.mainBody;
+            RunwayInfo rwy = NavBridge.SelectedRunway;
+            if (rwy == null || rwy.body != body.name || !body.atmosphere)
+                return 1.0;
+            double here = body.GetDensity(body.GetPressure(vessel.altitude), body.GetTemperature(vessel.altitude));
+            double there = body.GetDensity(body.GetPressure(rwy.altMSL), body.GetTemperature(rwy.altMSL));
+            return here > 0.0 && there > 0.0 ? Common.Clamp(here / there, 0.05, 4.0) : 1.0;
+        }
+
+        string MinSpeedLog()
+        {
+            if (!min_speed_valid)
+                return "min speed unknown";
+            return "min speed " + v_min.ToString("0") + " here, " + v_min_dh.ToString("0") + " at the runway, lift margin " + lift_margin.ToString("0.00");
+        }
+
+        /// <summary>
+        /// Lowest decision height worth setting, 0 when there is nothing to say: the height lost between
+        /// deciding to go around and stopping the descent and, with autoland, the height the flare and the
+        /// move to the aim point need.
+        /// </summary>
+        internal double MinDecisionHeight()
+        {
+            double gs = Math.Max(nav.valid ? nav.glideslope : 3.0, 0.5) * Deg2Rad;
+            double v = Math.Max(SpeedAtDH, 1.0);
+            double sink = v * Math.Sin(gs);
+            double root = gear_height_set ? gear_height : 0.0;
+            double h_loss = 0.0;
+            if (min_speed_valid)
+            {
+                double ratio = v / Math.Max(v_min_dh, 1.0);
+                double spare = Math.Max(0.5, (ratio * ratio - 1.0) * Math.Max(vessel.graviticAcceleration.magnitude, 1.0));
+                h_loss = sink * GoAroundReaction + sink * sink / (2.0 * spare) + root;
+            }
+            double h_land = 0.0;
+            if (autoland)
+            {
+                if (flare)
+                    h_land = Common.Clamp(Math.Max(flare_tau, 0.5) * (sink - touchdown_sink), flare_h_min, Math.Max(flare_h_min, flare_h_max)) + root;
+                if (AimOffset() != 0.0)
+                    h_land += AimRampDist * Math.Tan(gs);
+            }
+            return Math.Max(h_loss, h_land);
+        }
+
+        const double GoAroundReaction = 2.0;    // s between the decision and the pull-up, in the advised decision height
 
         #endregion
 
@@ -1013,8 +1185,14 @@ namespace ApproachAutopilot
                     }
                     else if (gs > 3.0 * gs_capture_deg)
                     {
-                        hold_altitude = vessel.altitude;
-                        Transition(ApproachState.Localizer, "glideslope lost, holding " + hold_altitude.ToString("0") + " m");
+                        // below the beam and near the ground there is no altitude worth holding
+                        if (nav.gsDeviation < 0.0f && LowGoAroundArmed)
+                            StartGoAround("glideslope lost low");
+                        else
+                        {
+                            hold_altitude = vessel.altitude;
+                            Transition(ApproachState.Localizer, "glideslope lost, holding " + hold_altitude.ToString("0") + " m");
+                        }
                     }
                     else if (HeightForMinimums() < decision_height)
                     {
@@ -1163,6 +1341,12 @@ namespace ApproachAutopilot
             Transition(ApproachState.GoAround, "GO AROUND (" + reason + ")");
         }
 
+        /// <summary>In the air below go_around_height, with the low go-around switched on.</summary>
+        bool LowGoAroundArmed
+        {
+            get { return low_go_around && !on_wheels && !vessel.LandedOrSplashed && height_above_runway < go_around_height; }
+        }
+
         void TooFastGate()
         {
             bool first = !gate.StartsWith("too fast");
@@ -1181,7 +1365,7 @@ namespace ApproachAutopilot
                 ", GS " + nav.gsDeviation.ToString("0.00") + ", cross-track " + cross_track.ToString("+0;-0") +
                 " m, above rwy " + height_above_runway.ToString("0") + " m, gear above " + gear_above.ToString("0.0") +
                 " m, V/S " + vessel.verticalSpeed.ToString("0.0") + " m/s, spd " + vessel.srfSpeed.ToString("0") +
-                " m/s, target " + TargetSpeed().ToString("0") + ")");
+                " m/s, target " + TargetSpeed().ToString("0") + ", " + MinSpeedLog() + ")");
         }
 
         /// <summary>Queues the hand-over: ApplyControl performs it on the same frame.</summary>
@@ -1464,6 +1648,7 @@ namespace ApproachAutopilot
             else
                 throttle_count = 0;
             bool below_minimums = state == ApproachState.Final || state == ApproachState.Flare || state == ApproachState.GoAround;
+            bool pilot_pitch = cntrl.pitch != cntrl.pitchTrim;
 
             Vector3d planet2ves = vessel.ReferenceTransform.position - vessel.mainBody.position;
             Vector3d hor_v = Vector3d.Exclude(up, imodel.surface_v);
@@ -1518,7 +1703,8 @@ namespace ApproachAutopilot
             else if (state == ApproachState.GoAround)
             {
                 // level off first, then climb as the speed comes back towards the approach speed
-                double k = Common.Clamp((vessel.srfSpeed / Math.Max(vref, 1.0) - GoAroundSlow) / (1.0 - GoAroundSlow), 0.0, 1.0);
+                double v_app = Math.Max(Math.Max(SpeedAtDH, FloorSpeed), 1.0);
+                double k = Common.Clamp((vessel.srfSpeed / v_app - GoAroundSlow) / (1.0 - GoAroundSlow), 0.0, 1.0);
                 desired_vspeed = k * vh * Math.Tan(GoAroundClimbDeg * Deg2Rad);
                 vert_acc_mag = vspeed_gain * (desired_vspeed - vz);
             }
@@ -1554,6 +1740,13 @@ namespace ApproachAutopilot
                 dir_c.strength *= strength_mult;
             dir_c.ApplyControl(cntrl, desired_velocity, level_acc + vert_acc);
             dir_c.strength = old_strength;
+            if (state == ApproachState.Localizer || state == ApproachState.Glideslope || state == ApproachState.Final)
+                ProtectSpeed(cntrl, pilot_pitch, vz);
+            else
+            {
+                stop_time = sink_time = 0.0;
+                SinkingAtStop = LowSpeed = false;
+            }
             WatchPitchAuthority(cntrl);
             // not while skids or the belly already rub the runway: that is no flight command
             if (!vessel.LandedOrSplashed)
@@ -1580,20 +1773,109 @@ namespace ApproachAutopilot
             if (!PitchLimited || pitch_limit_warned)
                 return;
             pitch_limit_warned = true;
-            MessageManager.post_status_message("APR: pitch authority limit - raise speed at DH");
+            if (!backstop_warned)
+                MessageManager.post_status_message("APR: pitch authority limit - raise speed at DH");
             Debug.Log(Tag + "pitch authority limit in " + state + ": pitch input " + cntrl.pitch.ToString("0.00") + ", AoA " +
                 (imodel.AoA(0) * Rad2Deg).ToString("0.0") + " deg, spd " + vessel.srfSpeed.ToString("0") + " m/s, V/S " +
-                vessel.verticalSpeed.ToString("0.0") + " m/s, above rwy " + height_above_runway.ToString("0") + " m");
+                vessel.verticalSpeed.ToString("0.0") + " m/s, above rwy " + height_above_runway.ToString("0") + " m, " + MinSpeedLog());
+        }
+
+        const double BackstopStep = 1.05;       // speed raised to this many times the speed that did not hold the path
+        const double StopSinkMargin = 0.5;      // m/s below the commanded V/S, and of V/S gained, that still count as sinking
+        const double LowSinkMargin = 2.0;       // m/s below the commanded V/S that start the low go-around
+        const double LowSinkTime = 2.0;         // s
+
+        double stop_time;           // s with the elevator at its nose-up stop, the pilot off the stick
+        double stop_vz;             // m/s, V/S when it got there
+        double sink_time;           // s sinking at the lift limit, below go_around_height
+        double backstop_logged;
+        bool raised_warned, backstop_warned, low_speed_warned;
+
+        /// <summary>Elevator at its nose-up stop for a second and the aircraft still sinking below the path.</summary>
+        internal bool SinkingAtStop { get; private set; }
+
+        /// <summary>Below the minimum speed plus margin with the throttle in the pilot's hand.</summary>
+        internal bool LowSpeed { get; private set; }
+
+        /// <summary>
+        /// On the approach, after the Director has flown the frame. With APR on the throttle: says once when
+        /// the speed at DH was raised to the advised one, and raises it further when the elevator is at its
+        /// stop and the aircraft keeps sinking. Without: the low speed warning. Near the ground, sinking at
+        /// the lift limit ends in a go-around.
+        /// </summary>
+        void ProtectSpeed(FlightCtrlState cntrl, bool pilot_pitch, double vz)
+        {
+            double dt = TimeWarp.fixedDeltaTime;
+            double v = vessel.srfSpeed;
+
+            if (cntrl.pitch >= PitchLimitInput && !pilot_pitch)
+            {
+                if (stop_time == 0.0)
+                    stop_vz = vz;
+                stop_time += dt;
+            }
+            else
+                stop_time = 0.0;
+            SinkingAtStop = stop_time >= PitchLimitTime && vz <= stop_vz + StopSinkMargin && vz < desired_vspeed - StopSinkMargin;
+
+            if (apr_speed_control && min_speed_protect)
+            {
+                if (!raised_warned && !vref_auto && min_speed_valid && vref < AdvisedSpeed - 0.5)
+                {
+                    raised_warned = true;
+                    MessageManager.post_status_message("APR: speed at DH " + vref.ToString("0") + " below min speed - flying " + AdvisedSpeed.ToString("0"));
+                    Debug.Log(Tag + "speed at DH " + vref.ToString("0") + " m/s below the advised " + AdvisedSpeed.ToString("0") +
+                        ": flying that (" + MinSpeedLog() + ", margin " + min_speed_margin.ToString("0") + "%)");
+                }
+                if (SinkingAtStop)
+                {
+                    v_backstop = Math.Max(v_backstop, Math.Min(v * BackstopStep, BaseSpeed()));
+                    if (!backstop_warned)
+                    {
+                        backstop_warned = true;
+                        backstop_logged = 0.0;
+                        MessageManager.post_status_message("APR: pitch limit - speed raised to " + v_backstop.ToString("0"));
+                    }
+                    if (v_backstop > backstop_logged + 2.0)
+                    {
+                        backstop_logged = v_backstop;
+                        Debug.Log(Tag + "elevator at its stop and sinking in " + state + ": speed raised to " + v_backstop.ToString("0") +
+                            " m/s (spd " + v.ToString("0") + ", V/S " + vz.ToString("0.0") + " against " + desired_vspeed.ToString("0.0") +
+                            " commanded, AoA " + (imodel.AoA(0) * Rad2Deg).ToString("0.0") + " deg, above rwy " + height_above_runway.ToString("0") +
+                            " m, " + MinSpeedLog() + ")");
+                    }
+                }
+            }
+
+            LowSpeed = !apr_speed_control && min_speed_valid && v < v_min * Margin;
+            if (LowSpeed && !low_speed_warned)
+            {
+                low_speed_warned = true;
+                MessageManager.post_status_message("APR: LOW SPEED - add power");
+                Debug.Log(Tag + "low speed in " + state + ": " + v.ToString("0") + " m/s, V/S " + vz.ToString("0.0") + " m/s, above rwy " +
+                    height_above_runway.ToString("0") + " m, " + MinSpeedLog());
+            }
+
+            bool at_limit = (min_speed_valid && v <= v_min) || SinkingAtStop;
+            if (LowGoAroundArmed && at_limit && vz < desired_vspeed - LowSinkMargin)
+                sink_time += dt;
+            else
+                sink_time = 0.0;
+            if (sink_time >= LowSinkTime)
+            {
+                Debug.Log(Tag + "sinking at the lift limit: spd " + v.ToString("0") + " m/s, V/S " + vz.ToString("0.0") + " against " +
+                    desired_vspeed.ToString("0.0") + " commanded, pitch input " + cntrl.pitch.ToString("0.00") + ", " + MinSpeedLog());
+                sink_time = 0.0;
+                StartGoAround("sinking at the lift limit");
+            }
         }
 
         #endregion
 
         #region GUI
 
-        [AutoGuiAttr("Director controller GUI", true)]
         public bool DircGUI { get { return dir_c.IsShown(); } set { if (value) dir_c.ShowGUI(); else dir_c.UnShowGUI(); } }
 
-        [AutoGuiAttr("Thrust controller GUI", true)]
         public bool PTCGUI { get { return thrust_c.IsShown(); } set { if (value) thrust_c.ShowGUI(); else thrust_c.UnShowGUI(); } }
 
         // Runs after GUILayout.Window has returned: a height reset made inside _drawGUI is overwritten
@@ -1626,7 +1908,7 @@ namespace ApproachAutopilot
             else
                 DrawNavigation();
             GUILayout.Space(8.0f);
-            AutoGUI.AutoDrawObject(this);
+            DrawSettings();
             GUILayout.BeginHorizontal();
             autoland = GUILayout.Toggle(autoland, AutolandText(), GUIStyles.toggleButtonStyle);
             autoland_window.shown = GUILayout.Toggle(autoland_window.shown, "settings", GUIStyles.toggleButtonStyle, GUILayout.Width(70.0f));
@@ -1691,6 +1973,74 @@ namespace ApproachAutopilot
             GUILayout.Label(FlyingText(), GUIStyles.labelStyleLeft);
             if (steering && PitchLimited)
                 GUILayout.Label("PITCH LIMIT: elevator at its stop, raise speed at DH", RedLabel());
+            if (steering && LowSpeed)
+                GUILayout.Label("LOW SPEED: add power", RedLabel());
+        }
+
+        const float AdvicePeriod = 0.5f;    // s between two readings of the advised numbers shown in the window
+
+        float advice_next;
+        double shown_speed, shown_height;   // advised speed at DH and decision height, 0 = none
+
+        /// <summary>
+        /// The main settings. The two fields with an advised minimum show it ("min N") and turn red below
+        /// it; "auto" replaces the speed at DH with the advised speed, once there is one.
+        /// </summary>
+        void DrawSettings()
+        {
+            DircGUI = GUILayout.Toggle(DircGUI, "Director controller GUI", GUIStyles.toggleButtonStyle);
+            PTCGUI = GUILayout.Toggle(PTCGUI, "Thrust controller GUI", GUIStyles.toggleButtonStyle);
+            // the rows must not change between the layout and the repaint of one frame
+            if (Event.current.type == EventType.Layout && Time.realtimeSinceStartup >= advice_next)
+            {
+                advice_next = Time.realtimeSinceStartup + AdvicePeriod;
+                shown_speed = Math.Round(AdvisedSpeed);
+                shown_height = Math.Round(MinDecisionHeight());
+            }
+
+            bool low = shown_height > 0.0 && decision_height < shown_height;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("decision height (m)", GUIStyles.labelStyleLeft);
+            if (shown_height > 0.0)
+                GUILayout.Label("min " + shown_height.ToString("0"), GUIStyles.labelStyleLeft, GUILayout.ExpandWidth(false));
+            decision_height = NumberField("decision height (m)", decision_height, "G4", low ? RedBox() : GUIStyles.textBoxStyle);
+            GUILayout.EndHorizontal();
+
+            DrawNumber("LOC capture (deg)", ref loc_capture_deg, "G3");
+            DrawNumber("GS capture (deg)", ref gs_capture_deg, "G3");
+            DrawNumber("min final DME (m)", ref min_final_dme, "G5");
+            apr_speed_control = GUILayout.Toggle(apr_speed_control, "APR speed control", GUIStyles.toggleButtonStyle);
+
+            bool advised = shown_speed > 0.0;
+            low = advised && !vref_auto && vref < shown_speed;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("speed at DH (m/s)", GUIStyles.labelStyleLeft);
+            if (advised && !vref_auto)
+                GUILayout.Label("min " + shown_speed.ToString("0"), GUIStyles.labelStyleLeft, GUILayout.ExpandWidth(false));
+            vref_auto = GUILayout.Toggle(vref_auto, "auto", GUIStyles.toggleButtonStyle, GUILayout.Width(40.0f));
+            if (vref_auto && advised)
+            {
+                GUI.enabled = false;
+                GUILayout.TextField(shown_speed.ToString("0"), GUIStyles.textBoxStyle);
+                GUI.enabled = true;
+            }
+            else
+                vref = NumberField("speed at DH (m/s)", vref, "G4", low ? RedBox() : GUIStyles.textBoxStyle);
+            GUILayout.EndHorizontal();
+
+            handover_master_off = GUILayout.Toggle(handover_master_off, "Minimums: master off (else FBW)", GUIStyles.toggleButtonStyle);
+        }
+
+        static GUIStyle red_box;
+
+        static GUIStyle RedBox()
+        {
+            if (red_box == null)
+            {
+                red_box = new GUIStyle(GUIStyles.textBoxStyle);
+                red_box.normal.textColor = red_box.hover.textColor = red_box.focused.textColor = Color.red;
+            }
+            return red_box;
         }
 
         static GUIStyle RedLabel()
@@ -1765,7 +2115,8 @@ namespace ApproachAutopilot
             double target = TargetSpeed();
             double error = spd - target;
             string text = Math.Abs(error) <= 3.0 ? "on speed" : error.ToString("+0;-0") + (error > 0.0 ? " fast" : " slow");
-            GUILayout.Label("spd " + spd.ToString("0") + " m/s   target " + target.ToString("0") + " m/s   " + text, GUIStyles.labelStyleLeft);
+            GUILayout.Label("spd " + spd.ToString("0") + " m/s   target " + target.ToString("0") + " m/s" +
+                (TargetAtMinSpeed(target) ? " (min speed)   " : "   ") + text, GUIStyles.labelStyleLeft);
         }
 
         string ThrottleOwner()
@@ -1789,18 +2140,53 @@ namespace ApproachAutopilot
             use_radar_dh = GUILayout.Toggle(use_radar_dh, "Decision height on radar altitude", GUIStyles.toggleButtonStyle);
             DrawNumber("GS capture speed margin (%)", ref gs_speed_margin, "G3");
             DrawNumber("speed envelope decel (m/s2)", ref speed_decel, "G3");
+            DrawNumber("min speed margin (%)", ref min_speed_margin, "G3");
+            min_speed_protect = GUILayout.Toggle(min_speed_protect, min_speed_protect ? "Min speed protection: on" :
+                "Min speed protection: off (advice only)", GUIStyles.toggleButtonStyle);
+            low_go_around = GUILayout.Toggle(low_go_around, low_go_around ? "Sink near the ground: go around" :
+                "Sink near the ground: hold altitude", GUIStyles.toggleButtonStyle);
             telemetry = GUILayout.Toggle(telemetry, telemetry ? "Telemetry: on (KSP.log and screen)" : "Telemetry: off", GUIStyles.toggleButtonStyle);
         }
 
-        internal static void DrawNumber(string label, ref double value, string format)
+        /// <summary>A label and its number field. The key names the field when two on screen share a label.</summary>
+        internal static void DrawNumber(string label, ref double value, string format, string key = null)
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, GUIStyles.labelStyleLeft);
-            string text = GUILayout.TextField(value.ToString(format), GUIStyles.textBoxStyle);
+            value = NumberField(key ?? label, value, format, GUIStyles.textBoxStyle);
+            GUILayout.EndHorizontal();
+        }
+
+        // The field being typed in keeps its text from one frame to the next: printed again from the number,
+        // "0." would lose its point before the next digit. One field is edited at a time.
+        static string edit_key = "", edit_text = "";
+        static double edit_value;
+        static int edit_frame;
+
+        /// <summary>Number field under a key unique among the fields on screen; returns the number, changed or not.</summary>
+        internal static double NumberField(string key, double value, string format, GUIStyle style)
+        {
+            string name = "apr number " + key;
+            bool focused = GUI.GetNameOfFocusedControl() == name;
+            if (focused)
+            {
+                // just focused, or the number changed behind the field (a button, another window): start from the number
+                if (edit_key != key || Time.frameCount - edit_frame > 1 || value != edit_value)
+                    edit_text = value.ToString(format);
+                edit_key = key;
+                edit_value = value;
+                edit_frame = Time.frameCount;
+            }
+            string shown = focused ? edit_text : value.ToString(format);
+            GUI.SetNextControlName(name);
+            string text = GUILayout.TextField(shown, style);
+            if (!focused || text == shown)
+                return value;
+            edit_text = text;
             double parsed;
             if (double.TryParse(text, out parsed))
-                value = parsed;
-            GUILayout.EndHorizontal();
+                value = edit_value = parsed;
+            return value;
         }
 
         #endregion

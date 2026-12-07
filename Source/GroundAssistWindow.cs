@@ -98,7 +98,7 @@ namespace ApproachAutopilot
                     "Pilot steering: fades with speed" : "Pilot steering: full at any speed", GUIStyles.toggleButtonStyle);
                 ApproachController.DrawNumber("intercept (deg)", ref apr.gnd_intercept, "G3");
                 ApproachController.DrawNumber("lookahead (s)", ref apr.gnd_lookahead_time, "G3");
-                ApproachController.DrawNumber("lookahead min (m)", ref apr.gnd_lookahead_min, "G4");
+                ApproachController.DrawNumber("lookahead min (m)", ref apr.gnd_lookahead_min, "G4", "gnd lookahead min");
                 double authority = apr.gnd_yaw_authority_default * 1e4;
                 ApproachController.DrawNumber("default rudder authority (e-4)", ref authority, "G3");
                 apr.gnd_yaw_authority_default = authority * 1e-4;

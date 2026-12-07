@@ -31,7 +31,7 @@ namespace ApproachAutopilot
 
         bool has_flown;         // in the air long enough since the last time it was slow on the ground
         bool manual;            // engaged by the hotkey with the throttle still low: stays until the throttle comes up
-        bool refused;           // nothing to track here: do not try again every frame
+        bool refused;           // nothing to track here, or the aircraft got away: do not try again every frame
         bool pilot_steering, limit_warned;
         bool braking;           // the autobrake is working for this roll
         bool rejected;          // this roll is a rejected take-off: it brakes harder
@@ -151,7 +151,9 @@ namespace ApproachAutopilot
                 StopBraking(phase == Phase.Takeoff ? "throttle up" : "autobrake off");
             if (!steering && Math.Abs(apr.LateralHeadingError) > LetGoError)
             {
+                // no new line until the throttle is back, or by the hotkey
                 Release("GND: released", "heading " + apr.LateralHeadingError.ToString("+0;-0") + " deg off the line");
+                refused = true;
                 return;
             }
             if (apr.Ground.SteeringLimited && !limit_warned)

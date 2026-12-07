@@ -163,6 +163,8 @@ namespace ApproachAutopilot
 
         const float SettleTime = 1.0f;      // s parked and settled before measuring
         const float ExplainTime = 10.0f;    // s on the ground without a measure before the log says why
+        const double CreepSpeed = 1.0;      // m/s, a parked craft may creep this fast (propeller at idle, sloping apron)
+        const double SettledSink = 0.1;     // m/s, but it must have stopped moving up or down
         const double LevelSlope = 0.5;      // deg, ground that counts as level away from the launch site
         const double LevelRoll = 2.0;       // deg, and wings that count as level there
 
@@ -237,8 +239,8 @@ namespace ApproachAutopilot
             bool at_launch = v.situation == Vessel.Situations.PRELAUNCH;
             if (!at_launch && v.situation != Vessel.Situations.LANDED)
                 return "situation " + v.situation;
-            if (v.srfSpeed > 0.1)
-                return v.situation + ", moving at " + v.srfSpeed.ToString("0.00") + " m/s";
+            if (v.srfSpeed > CreepSpeed || Math.Abs(v.verticalSpeed) > SettledSink)
+                return v.situation + ", moving at " + v.srfSpeed.ToString("0.00") + " m/s (V/S " + v.verticalSpeed.ToString("+0.00;-0.00") + ")";
             if (at_launch)
                 return null;
             launch_wheels.Update(v);

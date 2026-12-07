@@ -177,7 +177,7 @@ namespace ApproachAutopilot
         const double MinYawPerQ = 2e-5;
         const double MaxYawPerQ = 2e-3;
         const double LimitTime = 1.0;           // s at the stops before the steering counts as limited
-        const double MinRollAuthority = 1.0;    // rad/s2 per unit of aileron: caps the gain of a saved roll authority at low speed
+        const double MinRollAuthority = 1.0;    // rad/s2 per unit of aileron: caps the aileron gain at low speed
         const double IntegralBand = 2.0 * Deg2Rad;  // heading error inside which the rudder integral works
         const double IntegralLimit = 3.0 * Deg2Rad; // it may add what this much heading error would
         const double IntegralLeak = 2.0;        // s, how fast it empties when it may not work
@@ -418,7 +418,7 @@ namespace ApproachAutopilot
             if (dyn_pressure >= MinDynPressure)
             {
                 if (flight_dyn_pressure >= MinDynPressure && roll_authority >= MinAuthority)
-                    b = roll_authority * Math.Min(dyn_pressure / flight_dyn_pressure, MaxScale);
+                    b = Math.Max(roll_authority * Math.Min(dyn_pressure / flight_dyn_pressure, MaxScale), MinRollAuthority);
                 else if (RollPerQ > 0.0)
                     b = Math.Max(RollPerQ * dyn_pressure, MinRollAuthority);
             }

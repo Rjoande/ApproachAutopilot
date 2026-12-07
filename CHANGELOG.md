@@ -2,14 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+- Minimum speed protection: APR estimates the lowest speed the aircraft can fly and never slows below it; a *speed at DH* set too low turns red with the advised value beside it, and *auto* flies the advised speed.
+- Below the go-around height APR goes around when the glideslope is lost downwards or the aircraft keeps sinking at its lift limit (switch under *Advanced*).
+- The *decision height* field shows the lowest advisable value and turns red below it.
+
 ### Changed
 - Rollout and Ground assist hold the line more steadily; while a line is held the pilot's wheel steering fades with speed (switch under *Advanced*).
 - Ground assist keeps the wings level on the take-off run too, from the second flight of a craft on.
 - Autobrake halves the braking when the heading runs away, instead of releasing the brakes.
-- Gear height and ground pitch are also measured when the craft is parked on level ground, not only at launch.
+- Gear height and ground pitch are also measured when the craft is parked on level ground, and at launch even if the craft creeps a little.
 
 ### Fixed
-- Ground assist no longer drops the line on a short hop during the take-off run.
+- Decimals can be typed in the number fields of every window.
+- Ground assist no longer drops the line on a short hop during the take-off run, nor engages again at once after letting go of an aircraft turned off its line.
+- The ailerons no longer twitch at low speed on the landing roll.
 - Leaving the flight scene no longer logs a NavInstruments error.
 
 ## v1.2.0
