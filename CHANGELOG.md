@@ -73,7 +73,7 @@ First complete release: arm, capture, approach and hand-over work as designed, w
 ### Added
 - **APR now flies the approach!** See README for how to use it.
 
-## [alpha pre-release]
+## alpha
 
 ### Added
 - **Approach controller** registered inside AtmosphereAutopilot: it shows up in the *Autopilot module manager* next to Fly-By-Wire, Cruise Flight and Mouse Director, with its own window and an *APR arm/disarm* entry in AtmosphereAutopilot's Hotkeys manager. AtmosphereAutopilot is untouched and required.
