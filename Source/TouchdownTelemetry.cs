@@ -113,7 +113,8 @@ namespace ApproachAutopilot
                     "slope + = uphill ahead, xslope + = rising to the right, pcmd/rcmd/ycmd/ws as KSP inputs (ws + = left), " +
                     "wog = wheels on the ground (f = ahead of the CoM, r = behind), brk = Brakes group, " +
                     "ab = autobrake command (a analog, p pulsed group; b pilot braking, w/n off for wheels/nose, y halved for yaw), dec = its measured m/s2, " +
-                    "yi = rudder integral in rad/s2, vmin = minimum speed estimate here, nmax = lift at the angle of attack limit over lift needed");
+                    "yi = rudder integral in rad/s2, vmin = minimum speed estimate here, nmax = lift at the angle of attack limit over lift needed, " +
+                    "puse = pitch input low-passed (on the approach), upred = pitch input the model expects, vpit = speed that needs the pitch input at its limit");
             }
 
             t += dt;
@@ -232,7 +233,9 @@ namespace ApproachAutopilot
             if (!v.LandedOrSplashed && wheels.Grounded == 0)
             {
                 if (apr != null && apr.MinSpeedValid)
-                    text += "  vmin " + apr.MinSpeedHere.ToString("0.0") + "  nmax " + apr.LiftMargin.ToString("0.00");
+                    text += "  vmin " + apr.MinSpeedHere.ToString("0.0") + "  nmax " + apr.LiftMargin.ToString("0.00") +
+                        "  puse " + apr.PitchUse.ToString("+0.00;-0.00") + "  upred " + apr.PitchPredicted.ToString("+0.00;-0.00") +
+                        "  vpit " + apr.PitchSpeed.ToString("0.0");
                 return text;
             }
 

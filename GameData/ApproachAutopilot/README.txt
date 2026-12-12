@@ -6,7 +6,8 @@ manager: arm it on the runway tuned in NavInstruments while Fly-By-Wire
 or Cruise Flight keeps flying; at localizer capture it takes over, tracks
 localizer and glideslope and flies the approach down to the decision
 height. Optional APR speed control flies the throttle down to the speed
-you set for the decision height. Flare, touchdown and braking stay with
+you set for the decision height, never below the lowest speed it
+estimates the aircraft can fly. Flare, touchdown and braking stay with
 you, unless you switch on Autoland (off by default): flare or Navy-style
 touchdown, rollout on the centerline, autobrake, go-around on a high
 bounce.

@@ -241,7 +241,7 @@ namespace ApproachAutopilot
             Debug.Log(Tag + (next == Phase.Takeoff ? "take-off" : "landing roll") + (by_key ? " (hotkey)" : "") + ": " + line.Label +
                 ", cross-track " + xtk.ToString("+0.0;-0.0") + " m, heading " + ApproachController.Wrap180(heading - course).ToString("+0.0;-0.0") +
                 " deg off, spd " + vessel.srfSpeed.ToString("0.0") + " m/s, throttle " + (cntrl.mainThrottle * 100.0f).ToString("0") +
-                "%, rudder authority " + (apr.Ground.YawPerQ * 1e4).ToString("0.00") + "e-4 per q (" + apr.Ground.YawPerQSource +
+                "%, rudder authority " + (apr.Ground.YawPerQ * 1e4).ToString("0.00") + "e-4 per q at Mach 0 (" + apr.Ground.YawPerQSource +
                 "), " + wheels.Layout());
         }
 

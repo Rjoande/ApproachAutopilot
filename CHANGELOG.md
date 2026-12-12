@@ -1,9 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## v1.2.1
 
 ### Added
-- Minimum speed protection: APR estimates the lowest speed the aircraft can fly and never slows below it; a *speed at DH* set too low turns red with the advised value beside it, and *auto* flies the advised speed.
+- Minimum speed protection: APR estimates the lowest speed the aircraft can fly and does not slow below it, nor past the point where less than 30% of the pitch control is left.
+- Minimum speed protection: a *speed at DH* set too low turns red with the advised value, and *auto* flies it.
 - Below the go-around height APR goes around when the glideslope is lost downwards or the aircraft keeps sinking at its lift limit (switch under *Advanced*).
 - The *decision height* field shows the lowest advisable value and turns red below it.
 

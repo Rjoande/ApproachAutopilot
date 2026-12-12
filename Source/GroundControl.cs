@@ -193,7 +193,7 @@ namespace ApproachAutopilot
         public double ky = 4.0;                 // 1/s2, rudder on the heading error
         public double kr = 4.0;                 // 1/s, rudder on the yaw rate
         public double kws = 6.0;                // steering units per rad of heading error
-        public double kwr = 1.0;                // steering units per rad/s of yaw rate
+        public double kwr = 0.0;                // steering units per rad/s of yaw rate
         public double ws_speed = 20.0;          // m/s above which the steering authority fades
         public double yaw_per_q_default = 1.5e-4;
         public double yaw_per_q_saved;          // learnt on an earlier flight of this craft, 0 = none
@@ -259,7 +259,9 @@ namespace ApproachAutopilot
 
         /// <summary>
         /// Called every frame an autopilot flies in the air, after it wrote its commands: authorities
-        /// are rad/s2 of angular acceleration per unit of control input, positive like the input.
+        /// are rad/s2 of angular acceleration per unit of control input, positive like the input. Here and
+        /// below dyn_pressure is the one the wings feel (the owner's LiftPressure): the authorities per
+        /// unit of it hold at any speed.
         /// </summary>
         public void RecordFlight(FlightCtrlState cntrl, double pitch_auth, double roll_auth, double yaw_auth, double dyn_pressure)
         {

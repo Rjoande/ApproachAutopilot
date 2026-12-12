@@ -97,7 +97,7 @@ namespace ApproachAutopilot
             {
                 state = ApproachState.Armed;
                 gate = "";
-                v_backstop = 0.0;
+                v_backstop = v_hold = 0.0;
                 Debug.Log(Tag + "armed on " + rwy.shortID);
             }
             MessageManager.post_status_message("APR armed on " + rwy.shortID + " - waiting for LOC");
@@ -189,7 +189,9 @@ namespace ApproachAutopilot
             pitch_limit_warned = false;
             stop_time = sink_time = 0.0;
             SinkingAtStop = LowSpeed = false;
-            raised_warned = backstop_warned = low_speed_warned = false;
+            raised_warned = backstop_warned = low_speed_warned = hold_warned = false;
+            pitch_use_time = 0.0;
+            hold_active = false;
             excursion = false;
             throttle_count = 0;
         }
@@ -273,10 +275,14 @@ namespace ApproachAutopilot
         [GlobalSerializable("speed_decel")]
         public double speed_decel = 1.0;
 
-        // Minimum speed protection: margin over the estimated minimum speed, and whether APR acts on it
-        // (speed never below it, raised at the elevator stop) or only shows it.
+        // Minimum speed protection: margin over the estimated minimum speed, the share of the pitch input
+        // the approach keeps free (it stops slowing down there, 0 = off), and whether APR acts on them
+        // (speed never below, raised at the elevator stop) or only shows them.
         [GlobalSerializable("min_speed_margin")]
         public double min_speed_margin = 10.0;      // percent
+
+        [GlobalSerializable("pitch_reserve")]
+        public double pitch_reserve = 30.0;         // percent
 
         [GlobalSerializable("min_speed_protect")]
         public bool min_speed_protect = true;
@@ -474,15 +480,16 @@ namespace ApproachAutopilot
         [VesselSerializable("gnd_autobrake")]
         public bool gnd_autobrake = false;          // autobrake on a manual landing roll and a rejected take-off
 
-        // Rudder authority learnt in flight: rad/s2 per unit of input and of dynamic pressure, 0 = not yet.
-        [VesselSerializable("gnd_yaw_authority")]
+        // Rudder authority learnt in flight: rad/s2 per unit of input and of dynamic pressure, at Mach 0
+        // (the pressure is LiftPressure); 0 = not yet.
+        [VesselSerializable("gnd_yaw_authority_m0")]
         public double gnd_yaw_authority = 0.0;
 
         [GlobalSerializable("gnd_yaw_authority_default")]
-        public double gnd_yaw_authority_default = 1.5e-4;
+        public double gnd_yaw_authority_default = DefaultYawAuthority;
 
         // The same for the ailerons: levels the wings on a take-off run, before the first flight of a session.
-        [VesselSerializable("gnd_roll_authority")]
+        [VesselSerializable("gnd_roll_authority_m0")]
         public double gnd_roll_authority = 0.0;
 
         [GlobalSerializable("gnd_ky")]
@@ -501,8 +508,8 @@ namespace ApproachAutopilot
         public double gnd_kwr = DefaultKwr;         // steering per rad/s
 
         // Saved settings older than this revision get the current defaults of the gains that changed with it.
-        const int GroundTuningRev = 2;
-        const double DefaultKr = 8.0, DefaultKws = 2.0, DefaultKwr = 2.0;
+        const int GroundTuningRev = 4;
+        const double DefaultKr = 8.0, DefaultKws = 2.0, DefaultKwr = 0.0, DefaultYawAuthority = 2.5e-4;
 
         [GlobalSerializable("gnd_tuning_rev")]
         public int gnd_tuning_rev = GroundTuningRev;
@@ -514,12 +521,22 @@ namespace ApproachAutopilot
             int rev;
             if (!int.TryParse(node.GetValue("gnd_tuning_rev"), out rev))
                 rev = 1;
-            if (rev < GroundTuningRev)
+            if (rev < 2)
             {
                 gnd_kr = DefaultKr;
                 gnd_kws = DefaultKws;
                 gnd_kwr = DefaultKwr;
-                Debug.Log(Tag + "ground tuning revision " + rev + " -> " + GroundTuningRev + ": rudder damping, steering gain and steering damping back to their defaults");
+                Debug.Log(Tag + "ground tuning revision " + rev + " -> 2: rudder damping, steering gain and steering damping back to their defaults");
+            }
+            if (rev < 3)
+            {
+                gnd_yaw_authority_default = DefaultYawAuthority;
+                Debug.Log(Tag + "ground tuning revision " + rev + " -> 3: default rudder authority back to its default");
+            }
+            if (rev < 4)
+            {
+                gnd_kwr = DefaultKwr;
+                Debug.Log(Tag + "ground tuning revision " + rev + " -> 4: steering damping back to its default");
             }
             gnd_tuning_rev = GroundTuningRev;
         }
@@ -679,7 +696,7 @@ namespace ApproachAutopilot
 
         void UpdateNavigation()
         {
-            ground_dist = RootAboveGround(vessel);
+            WatchRadar();
             wheels.Update(vessel);
             on_wheels = wheels.OnWheels(vessel) || (landed_contact && vessel.LandedOrSplashed);
             other_contact = vessel.LandedOrSplashed && !on_wheels;
@@ -725,11 +742,57 @@ namespace ApproachAutopilot
         /// </summary>
         internal static double RootAboveGround(Vessel v)
         {
+            Collider below;
+            return RootAboveGround(v, out below);
+        }
+
+        static double RootAboveGround(Vessel v, out Collider below)
+        {
             Vector3 pos = v.vesselTransform.position;
             RaycastHit hit;
-            if (Physics.Raycast(pos, -FlightGlobals.getUpAxis(v.mainBody, pos), out hit, 2000.0f, 1 << 15, QueryTriggerInteraction.Ignore))
-                return hit.distance;
-            return -1.0;
+            below = null;
+            if (!Physics.Raycast(pos, -FlightGlobals.getUpAxis(v.mainBody, pos), out hit, 2000.0f, 1 << 15, QueryTriggerInteraction.Ignore))
+                return -1.0;
+            below = hit.collider;
+            return hit.distance;
+        }
+
+        const double RadarWatchHeight = 30.0;   // m of gear above the ground
+        const double RadarJump = 2.0;           // m in one physics frame that the vertical speed does not explain
+
+        double radar_clock = -1.0;
+        Collider radar_below;
+
+        static string ColliderName(Collider c)
+        {
+            if (c == null)
+                return "nothing";
+            return (c.transform.parent != null ? c.transform.parent.name + "/" : "") + c.name;
+        }
+
+        /// <summary>
+        /// Reads the ground below. Diagnostic, while APR flies or the telemetry is on: a reading that jumps
+        /// low over the ground is logged with what the ray was hitting before and after.
+        /// </summary>
+        void WatchRadar()
+        {
+            Collider below;
+            double before = ground_dist;
+            ground_dist = RootAboveGround(vessel, out below);
+            double dt = Time.fixedTime - radar_clock;
+            if (dt <= 0.0)
+                return;
+            radar_clock = Time.fixedTime;
+            double jump = ground_dist - before - vessel.verticalSpeed * dt;
+            if ((Active || telemetry) && dt < 0.2 && before >= 0.0 && ground_dist >= 0.0 && !vessel.LandedOrSplashed && !on_wheels &&
+                Math.Min(before, ground_dist) - gear_height < RadarWatchHeight && Math.Abs(jump) > RadarJump)
+            {
+                Debug.Log(Tag + "radar jump " + jump.ToString("+0.0;-0.0") + " m: root above ground " + before.ToString("0.0") + " -> " +
+                    ground_dist.ToString("0.0") + " m, below " + ColliderName(radar_below) + " -> " + ColliderName(below) + " (spd " + vessel.srfSpeed.ToString("0") +
+                    " m/s, V/S " + vessel.verticalSpeed.ToString("0.0") + " m/s, to the GS antenna " + along_gs.ToString("0") +
+                    " m, cross-track " + cross_track.ToString("+0.0;-0.0") + " m)");
+            }
+            radar_below = below;
         }
 
         /// <summary>Both measured with the craft parked on all its wheels: root part height and pitch.</summary>
@@ -810,11 +873,11 @@ namespace ApproachAutopilot
         double loc_capture_speed;   // m/s, base speed on the approach when AA's speed control is off
 
         /// <summary>Highest speed that still slows down to the speed at DH by the decision height, decelerating at speed_decel.</summary>
-        double SpeedEnvelope()
+        double SpeedEnvelope(bool raised = true)
         {
             // DME is measured from the glideslope antenna, where the beam starts: the beam reaches DH at DH / sin(gs) from it
             double to_dh = Math.Max(0.0, nav.dme - decision_height / Math.Sin(Math.Max(nav.glideslope, 0.5) * Deg2Rad));
-            double v_dh = SpeedAtDH;
+            double v_dh = raised ? SpeedAtDH : PlannedSpeedAtDH;
             return Math.Sqrt(v_dh * v_dh + 2.0 * Math.Max(speed_decel, 0.0) * to_dh);
         }
 
@@ -842,10 +905,22 @@ namespace ApproachAutopilot
             return raised && target <= limit + 0.01;
         }
 
+        const double RaisedNear = 1.2;      // the raised speed is announced with the target within this many times of it
+
+        /// <summary>The target has come down to the raised speed, or close: from here APR does fly it.</summary>
+        bool NearRaisedSpeed(double target)
+        {
+            double limit = Math.Max(SpeedAtDH, FloorSpeed);
+            return limit > vref && target <= limit * RaisedNear;
+        }
+
+        /// <summary>Fastest speed the glideslope is captured at: a speed APR is only holding does not widen it.</summary>
+        double GlideslopeSpeedMax { get { return SpeedEnvelope(false) * (1.0 + gs_speed_margin / 100.0); } }
+
         /// <summary>Glideslope capture refused while APR flies the throttle and the energy cannot be lost by DH.</summary>
         bool TooFastForGlideslope()
         {
-            return apr_speed_control && vessel.srfSpeed > SpeedEnvelope() * (1.0 + gs_speed_margin / 100.0);
+            return apr_speed_control && vessel.srfSpeed > GlideslopeSpeedMax;
         }
 
         /// <summary>Throttle only: AA's speed control would also work the Brakes group, which stays with the pilot.</summary>
@@ -933,16 +1008,58 @@ namespace ApproachAutopilot
         // Lowest speed that still holds level flight at AA's angle of attack limit: here (v_min) and in the
         // air of the runway (v_min_dh). No estimate on the ground, early in a flight, or while AA has no limit
         // of its own (moderation off, g limit in the way, model not learnt yet).
+        const double MinSpeedPeriod = 0.4;      // s between two estimates
         const double MinSpeedFilter = 3.0;      // s
         const double MinSpeedFlight = 10.0;     // s in the air before the estimate counts
         const double MinSpeedHold = 5.0;        // s the last estimate outlives a gap
-        const double DensityPeriod = 0.5;       // s between two readings of the air density
+        const double DensityPeriod = 1.0;       // s between two readings of the air density
+
+        const double WarpSettle = 3.0;          // s after a physics warp before the estimates move again
 
         double v_min, v_min_dh, lift_margin;
         bool min_speed_valid;
-        double flight_time, min_speed_gap, min_speed_clock = -1.0, density_clock, density_ratio = 1.0;
+        double warp_hold;           // s left of the hold after a physics warp
+        bool estimate_held;         // AA's model is not read under physics warp: the last estimates stay
+        double flight_time, min_speed_gap, min_speed_clock = -1.0, density_clock, density_ratio = 1.0, runway_sound;
+
+        readonly LiftMach lift_mach = new LiftMach();
+
+        /// <summary>Dynamic pressure as the stock wings feel it: AA's, times the lift multiplier of the Mach number.</summary>
+        double LiftPressure
+        {
+            get
+            {
+                UpdateLiftMach();
+                return imodel.dyn_pressure * lift_mach.At(vessel.mach);
+            }
+        }
+
+        void UpdateLiftMach()
+        {
+            if (!lift_mach.Update(vessel))
+                return;
+            Debug.Log(Tag + "lift against Mach on " + vessel.vesselName + ": " + lift_mach.Surfaces + " lifting surface(s), " +
+                lift_mach.Curves + " curve(s), multiplier " + lift_mach.At(0.0).ToString("0.00") + " at Mach 0, " +
+                lift_mach.At(0.3).ToString("0.00") + " at 0.3, " + lift_mach.At(0.6).ToString("0.00") + " at 0.6, " +
+                lift_mach.At(0.9).ToString("0.00") + " at 0.9");
+        }
 
         double v_backstop;          // m/s, speed raised at the elevator stop: kept until the landing or a disarm
+        double v_hold;              // m/s, speed held to keep the pitch reserve, 0 = none: moves with the pitch input
+        double v_pitch, v_pitch_dh;         // m/s, speed that needs the pitch input at its limit: here, in the air of the runway
+        double pitch_predicted;             // log only: pitch input AA's model expects now
+        double min_speed_vz;                // m/s, V/S at the last estimate
+        bool pitch_near;                    // slow enough for v_pitch to be trusted: it is rough from far above
+
+        internal double PitchSpeed { get { return v_pitch; } }
+        internal double PitchPredicted { get { return pitch_predicted; } }
+        internal double PitchUse { get { return pitch_use; } }
+
+        /// <summary>Most nose-up pitch input the approach settles on; 1 = no limit.</summary>
+        double PitchLimit { get { return 1.0 - Common.Clamp(pitch_reserve, 0.0, 90.0) / 100.0; } }
+
+        /// <summary>Speed the approach was pushed up to, at the elevator stop or to keep the pitch reserve.</summary>
+        double RaisedSpeed { get { return Math.Max(v_backstop, v_hold); } }
 
         internal bool MinSpeedValid { get { return min_speed_valid; } }
         internal double MinSpeedHere { get { return v_min; } }
@@ -950,44 +1067,75 @@ namespace ApproachAutopilot
 
         double Margin { get { return 1.0 + Common.Clamp(min_speed_margin, 0.0, 50.0) / 100.0; } }
 
-        /// <summary>Advised speed at the decision height, 0 without an estimate.</summary>
-        internal double AdvisedSpeed { get { return min_speed_valid ? v_min_dh * Margin : 0.0; } }
+        /// <summary>
+        /// Advised speed at the decision height, 0 without an estimate: the minimum speed plus its margin, or
+        /// the speed that leaves the pitch reserve when that is higher.
+        /// </summary>
+        internal double AdvisedSpeed
+        {
+            get { return min_speed_valid ? Math.Max(v_min_dh * Margin, pitch_near ? v_pitch_dh : 0.0) : 0.0; }
+        }
 
         /// <summary>Speed APR does not go below at this altitude, 0 when nothing asks for one.</summary>
         double FloorSpeed
         {
-            get { return Math.Max(min_speed_valid && min_speed_protect ? v_min * Margin : 0.0, v_backstop); }
+            get { return Math.Max(min_speed_valid && min_speed_protect ? v_min * Margin : 0.0, RaisedSpeed); }
         }
 
-        /// <summary>The speed at DH in use: the pilot's number, raised to the advised one (or replaced by it, in auto).</summary>
-        double SpeedAtDH
+        /// <summary>The speed at DH asked for: the pilot's number, raised to the advised one (or replaced by it, in auto).</summary>
+        double PlannedSpeedAtDH
         {
             get
             {
-                double v = vref;
                 if (min_speed_valid && vref_auto)
-                    v = AdvisedSpeed;
-                else if (min_speed_valid && min_speed_protect)
-                    v = Math.Max(vref, AdvisedSpeed);
-                return Math.Max(v, v_backstop);
+                    return AdvisedSpeed;
+                if (min_speed_valid && min_speed_protect)
+                    return Math.Max(vref, AdvisedSpeed);
+                return vref;
             }
         }
 
-        /// <summary>Once per physics frame, whoever flies: both estimates, low-passed.</summary>
+        /// <summary>The speed at DH in use: the one asked for, or the speed the approach was pushed up to.</summary>
+        double SpeedAtDH { get { return Math.Max(PlannedSpeedAtDH, RaisedSpeed); } }
+
+        /// <summary>In flight, whoever flies, a few times a second: both estimates and the pitch prediction, low-passed.</summary>
         void UpdateMinSpeed()
         {
-            double dt = Time.fixedTime - min_speed_clock;
-            if (dt <= 0.0)
-                return;
-            min_speed_clock = Time.fixedTime;
-            dt = Math.Min(dt, 0.5);
             if (vessel.LandedOrSplashed || on_wheels)
             {
                 flight_time = 0.0;
                 min_speed_valid = false;
+                v_pitch = v_pitch_dh = 0.0;
+                pitch_near = false;
                 return;
             }
+            double dt = Time.fixedTime - min_speed_clock;
+            if (dt < MinSpeedPeriod)
+                return;
+            min_speed_clock = Time.fixedTime;
+            dt = Math.Min(dt, 1.0);
             flight_time += dt;
+            double vz = vessel.verticalSpeed;
+            // AA learns its model at the normal physics step: with a longer one its limits wander
+            if (TimeWarp.CurrentRate > 1.01f)
+                warp_hold = WarpSettle;
+            else if (warp_hold > 0.0)
+                warp_hold -= dt;
+            if (estimate_held != warp_hold > 0.0)
+            {
+                estimate_held = warp_hold > 0.0;
+                if (Active || telemetry)
+                    Debug.Log(Tag + (estimate_held ? "physics warp x" + TimeWarp.CurrentRate.ToString("0.#") + ": estimates held (" : "estimates resumed (") +
+                        "spd " + vessel.srfSpeed.ToString("0") + " m/s, " + MinSpeedLog() + ")");
+            }
+            if (estimate_held)
+            {
+                min_speed_vz = vz;
+                return;
+            }
+            // the pitch prediction reads the angle of attack of level flight: not in a turn or a pull-up
+            bool steady = Math.Abs(RollOf(vessel)) <= PitchHoldBank && Math.Abs(vz - min_speed_vz) <= SteadyVzRate * dt;
+            min_speed_vz = vz;
 
             double v = imodel.surface_v_magnitude;
             double lift_max = dir_c.max_lift_acceleration(ControlUtils.PITCH);
@@ -996,8 +1144,9 @@ namespace ApproachAutopilot
             bool g_limited = pitch_c.moderate_g && pitch_c.res_equilibr_v_upper == pitch_c.max_g_v;
             bool fresh = imodel.Active && pitch_c.Active && flight_time >= MinSpeedFlight && v > 1.0 && lift_need > 0.1 &&
                 pitch_c.res_max_aoa < 10.0f && !g_limited && !double.IsNaN(lift_max) && !double.IsInfinity(lift_max) && lift_max > 0.5;
-            double here = fresh ? v * Math.Sqrt(lift_need / lift_max) : 0.0;
-            if (!fresh || here < 0.2 * v || here > 2.0 * v)
+            // the speed that would do if lift went with the dynamic pressure alone
+            double raw = fresh ? v * Math.Sqrt(lift_need / lift_max) : 0.0;
+            if (!fresh || raw < 0.2 * v || raw > 2.0 * v)
             {
                 min_speed_gap += dt;
                 if (min_speed_gap > MinSpeedHold)
@@ -1011,32 +1160,85 @@ namespace ApproachAutopilot
                 density_clock = DensityPeriod;
                 density_ratio = DensityRatio();
             }
-            double at_runway = here * Math.Sqrt(density_ratio);
+            // slower means a lower Mach number, and on stock wings more lift for the same pressure
+            UpdateLiftMach();
+            double at_now = lift_mach.At(vessel.mach);
+            double here = lift_mach.Speed(raw, at_now, vessel.speedOfSound);
+            double at_runway = lift_mach.Speed(raw * Math.Sqrt(density_ratio), at_now, runway_sound);
             double k = min_speed_valid ? Math.Min(1.0, dt / MinSpeedFilter) : 1.0;
             v_min += (here - v_min) * k;
             v_min_dh += (at_runway - v_min_dh) * k;
             lift_margin += (lift_max / lift_need - lift_margin) * k;
+            PredictPitch(v, lift_need, lift_max, at_now, k, steady);
+            pitch_near = v_pitch > 0.0 && v <= (pitch_near ? PitchNearOut : PitchNearIn) * v_pitch;
             min_speed_valid = true;
             min_speed_gap = 0.0;
         }
 
-        /// <summary>Air density here over the density at the elevation of the tuned runway, 1 without a runway.</summary>
+        const double SteadyVzRate = 1.0;        // m/s2, V/S changing faster than this is no level flight
+        const double PitchNearIn = 1.25;        // v_pitch counts within this many times itself...
+        const double PitchNearOut = 1.35;       // ...and until the aircraft is this much faster again
+
+        /// <summary>
+        /// AA keeps the angles of attack it expects at full pitch input either way: between them the input
+        /// goes with the angle of attack, which gives the input level flight should need now (log only) and,
+        /// from the lift between this angle and the limit, the speed that needs the input at PitchLimit.
+        /// </summary>
+        void PredictPitch(double v, double lift_need, double lift_max, double at_now, double k, bool steady)
+        {
+            double a_hi = pitch_c.max_input_aoa, a_lo = pitch_c.min_input_aoa;
+            double a_now = imodel.AoA(ControlUtils.PITCH), a_max = pitch_c.res_max_aoa;
+            if (!pitch_c.staticaly_stable || a_hi < a_lo + 0.01)
+            {
+                v_pitch = v_pitch_dh = 0.0;
+                return;
+            }
+            double half = 0.5 * (a_hi - a_lo), mid = 0.5 * (a_hi + a_lo);
+            pitch_predicted += ((a_now - mid) / half - pitch_predicted) * k;
+            double a_lim = Math.Min(mid + PitchLimit * half, a_max);
+            if (!steady || a_max - a_now < 0.5 * Deg2Rad)
+                return;
+            double lift_lim = lift_need + (lift_max - lift_need) * (a_lim - a_now) / (a_max - a_now);
+            if (lift_lim < 0.1 * lift_need)
+                return;
+            double raw = v * Math.Sqrt(lift_need / lift_lim);
+            double here = lift_mach.Speed(raw, at_now, vessel.speedOfSound);
+            double at_runway = lift_mach.Speed(raw * Math.Sqrt(density_ratio), at_now, runway_sound);
+            if (v_pitch <= 0.0)
+                k = 1.0;
+            v_pitch += (here - v_pitch) * k;
+            v_pitch_dh += (at_runway - v_pitch_dh) * k;
+        }
+
+        /// <summary>
+        /// Air density here over the density at the elevation of the tuned runway, 1 without a runway; also
+        /// sets the speed of sound down there (the one of here without a runway).
+        /// </summary>
         double DensityRatio()
         {
             CelestialBody body = vessel.mainBody;
             RunwayInfo rwy = NavBridge.SelectedRunway;
+            runway_sound = vessel.speedOfSound;
             if (rwy == null || rwy.body != body.name || !body.atmosphere)
                 return 1.0;
             double here = body.GetDensity(body.GetPressure(vessel.altitude), body.GetTemperature(vessel.altitude));
-            double there = body.GetDensity(body.GetPressure(rwy.altMSL), body.GetTemperature(rwy.altMSL));
-            return here > 0.0 && there > 0.0 ? Common.Clamp(here / there, 0.05, 4.0) : 1.0;
+            double pressure = body.GetPressure(rwy.altMSL);
+            double there = body.GetDensity(pressure, body.GetTemperature(rwy.altMSL));
+            if (here <= 0.0 || there <= 0.0)
+                return 1.0;
+            runway_sound = body.GetSpeedOfSound(pressure, there);
+            return Common.Clamp(here / there, 0.05, 4.0);
         }
 
         string MinSpeedLog()
         {
             if (!min_speed_valid)
                 return "min speed unknown";
-            return "min speed " + v_min.ToString("0") + " here, " + v_min_dh.ToString("0") + " at the runway, lift margin " + lift_margin.ToString("0.00");
+            return "min speed " + v_min.ToString("0") + " here, " + v_min_dh.ToString("0") + " at the runway, lift margin " + lift_margin.ToString("0.00") +
+                ", Mach " + vessel.mach.ToString("0.00") + " x" + lift_mach.At(vessel.mach).ToString("0.00") +
+                (v_pitch > 0.0 ? ", pitch speed " + v_pitch.ToString("0") + ", pitch input expected " + pitch_predicted.ToString("+0.00;-0.00") : "") +
+                ", advised " + AdvisedSpeed.ToString("0") +
+                (v_hold > 0.0 ? ", holding " + v_hold.ToString("0") : "");
         }
 
         /// <summary>
@@ -1351,7 +1553,7 @@ namespace ApproachAutopilot
         {
             bool first = !gate.StartsWith("too fast");
             gate = "too fast for GS: " + vessel.srfSpeed.ToString("0") + " m/s, max " +
-                (SpeedEnvelope() * (1.0 + gs_speed_margin / 100.0)).ToString("0") + ", slowing down";
+                GlideslopeSpeedMax.ToString("0") + ", slowing down";
             if (first)
                 Debug.Log(Tag + "glideslope capture blocked, " + gate + " (DME " + nav.dme.ToString("0") + " m)");
         }
@@ -1479,7 +1681,7 @@ namespace ApproachAutopilot
                 RecordThrottle();
             SetGroundTuning();
             ground.Apply(cntrl, PitchOf(vessel), imodel.AngularVel(ControlUtils.PITCH), RollOf(vessel), imodel.AngularVel(ControlUtils.ROLL),
-                imodel.dyn_pressure, on_wheels, wheels.Count > 0 && wheels.BothEnds, TimeWarp.fixedDeltaTime);
+                LiftPressure, on_wheels, wheels.Count > 0 && wheels.BothEnds, TimeWarp.fixedDeltaTime);
             bool all = on_wheels && (wheels.Count > 0 ? wheels.BothEnds : true);
             bool rolling = state == ApproachState.Rollout;
             if (ground_line != null && ((autoland && rollout) || ground_assist))
@@ -1577,10 +1779,11 @@ namespace ApproachAutopilot
             LateralError = psi - LateralHeadingError;
             SetGroundTuning();
             double dt = TimeWarp.fixedDeltaTime;
-            ground.ApplyYaw(cntrl, LateralError * Deg2Rad, imodel.AngularVel(ControlUtils.YAW), imodel.dyn_pressure,
+            double pressure = LiftPressure;
+            ground.ApplyYaw(cntrl, LateralError * Deg2Rad, imodel.AngularVel(ControlUtils.YAW), pressure,
                 speed, all_wheels && pursue, dt);
             if (level)
-                ground.ApplyRoll(cntrl, RollOf(vessel), imodel.AngularVel(ControlUtils.ROLL), imodel.dyn_pressure, dt);
+                ground.ApplyRoll(cntrl, RollOf(vessel), imodel.AngularVel(ControlUtils.ROLL), pressure, dt);
         }
 
         /// <summary>A frame flown in the air by any autopilot: command and authorities the ground laws start from.</summary>
@@ -1588,7 +1791,7 @@ namespace ApproachAutopilot
         {
             ground.RecordFlight(cntrl, Authority(imodel.pitch_rot_model, imodel.pitch_rot_model_undelayed, 1),
                 Authority(imodel.roll_rot_model, imodel.roll_rot_model_undelayed, 0),
-                Authority(imodel.yaw_rot_model, imodel.yaw_rot_model_undelayed, 1), imodel.dyn_pressure);
+                Authority(imodel.yaw_rot_model, imodel.yaw_rot_model_undelayed, 1), LiftPressure);
         }
 
         /// <summary>Back on the ground: the rudder and aileron authorities learnt in flight are kept with the craft.</summary>
@@ -1600,7 +1803,8 @@ namespace ApproachAutopilot
                 return;
             gnd_yaw_authority = ground.YawPerQFlight;
             Debug.Log(Tag + "rudder authority " + (gnd_yaw_authority * 1e4).ToString("0.00") + "e-4, aileron authority " +
-                (gnd_roll_authority * 1e4).ToString("0.00") + "e-4 rad/s2 per unit of dynamic pressure, saved with " + vessel.vesselName);
+                (gnd_roll_authority * 1e4).ToString("0.00") + "e-4 rad/s2 per unit of dynamic pressure at Mach 0 (" + lift_mach.Surfaces +
+                " lifting surfaces, Mach multiplier " + lift_mach.At(vessel.mach).ToString("0.00") + " now), saved with " + vessel.vesselName);
         }
 
         /// <summary>Angular acceleration per unit of control input, as AA's own acceleration controllers read it.</summary>
@@ -1741,11 +1945,16 @@ namespace ApproachAutopilot
             dir_c.ApplyControl(cntrl, desired_velocity, level_acc + vert_acc);
             dir_c.strength = old_strength;
             if (state == ApproachState.Localizer || state == ApproachState.Glideslope || state == ApproachState.Final)
+            {
                 ProtectSpeed(cntrl, pilot_pitch, vz);
+                LogApproach(cntrl, vz);
+            }
             else
             {
                 stop_time = sink_time = 0.0;
                 SinkingAtStop = LowSpeed = false;
+                pitch_use_time = 0.0;
+                hold_active = false;
             }
             WatchPitchAuthority(cntrl);
             // not while skids or the belly already rub the runway: that is no flight command
@@ -1791,6 +2000,87 @@ namespace ApproachAutopilot
         double backstop_logged;
         bool raised_warned, backstop_warned, low_speed_warned;
 
+        const double PitchUseFilter = 2.0;      // s, low-pass on the pitch input
+        const double PitchHoldBand = 0.15;      // input below the limit where the held speed is let go
+        const double PitchHoldUp = 1.0;         // m/s per second the held speed rises with the input over the limit
+        const double PitchHoldDown = 2.0;       // m/s per second it falls once the input is below the band
+        const double PitchHoldBank = 20.0;      // deg, a steeper turn is not judged
+        const double PitchUseSettle = 3.0;      // s of filtered input before it is judged
+
+        double pitch_use;           // pitch input of the approach, low-passed
+        double pitch_use_time;      // s the filter has run, 0 = starts again from zero
+        bool hold_active, hold_warned;
+
+        /// <summary>
+        /// Keeps the reserve of pitch input: when the input passes the limit the approach stops slowing
+        /// down, the held speed creeps up while it stays there, and comes down again once the input is
+        /// well below, starting from the speed flown. Never above the speed the approach started from. The
+        /// filter starts from zero: the first input after an engagement is a transient.
+        /// </summary>
+        void HoldPitchReserve(FlightCtrlState cntrl, double v, bool pilot_pitch, double dt)
+        {
+            if (pitch_use_time <= 0.0)
+                pitch_use = 0.0;
+            if (!pilot_pitch)
+            {
+                pitch_use += (cntrl.pitch - pitch_use) * Math.Min(1.0, dt / PitchUseFilter);
+                pitch_use_time += dt;
+            }
+
+            double limit = PitchLimit;
+            if (!apr_speed_control || !min_speed_protect || limit >= 1.0)
+            {
+                v_hold = 0.0;
+                hold_active = false;
+                return;
+            }
+            if (pilot_pitch || pitch_use_time < PitchUseSettle || Math.Abs(RollOf(vessel)) > PitchHoldBank)
+                return;
+            if (pitch_use > limit)
+            {
+                double cap = BaseSpeed();
+                if (v_hold < Math.Min(v, cap))
+                    v_hold = Math.Min(v, cap);
+                else if (v >= v_hold - 1.0)
+                    v_hold = Math.Min(v_hold + PitchHoldUp * dt, cap);
+                if (!hold_active)
+                {
+                    hold_active = true;
+                    if (!hold_warned)
+                    {
+                        hold_warned = true;
+                        MessageManager.post_status_message("APR: pitch at " + (limit * 100.0).ToString("0") + "% - holding " + v_hold.ToString("0") + " m/s");
+                    }
+                    Debug.Log(Tag + "pitch reserve in " + state + ": input " + pitch_use.ToString("0.00") + " over " + limit.ToString("0.00") +
+                        ", holding " + v_hold.ToString("0") + " m/s (spd " + v.ToString("0") + ", AoA " + (imodel.AoA(ControlUtils.PITCH) * Rad2Deg).ToString("0.0") +
+                        " deg, throttle " + (last_throttle * 100.0f).ToString("0") + "%, above rwy " + height_above_runway.ToString("0") + " m, " + MinSpeedLog() + ")");
+                }
+            }
+            else
+            {
+                hold_active = false;
+                if (pitch_use < limit - PitchHoldBand && v_hold > 0.0)
+                    v_hold = Math.Max(0.0, Math.Min(v_hold, v) - PitchHoldDown * dt);
+            }
+        }
+
+        const double ApproachLogPeriod = 2.0;   // s
+        double approach_log_clock;
+
+        /// <summary>Diagnostic, with the telemetry on: speeds, throttle and estimates of the approach every couple of seconds.</summary>
+        void LogApproach(FlightCtrlState cntrl, double vz)
+        {
+            if (!telemetry || Math.Abs(Time.fixedTime - approach_log_clock) < ApproachLogPeriod)
+                return;
+            approach_log_clock = Time.fixedTime;
+            Debug.Log(Tag + "apr " + state + "  dme " + nav.dme.ToString("0") + "  h " + height_above_runway.ToString("0") + "  vs " + vz.ToString("0.0") +
+                "  spd " + vessel.srfSpeed.ToString("0.0") + "  tgt " + (apr_speed_control ? TargetSpeed().ToString("0.0") : "-") +
+                "  env " + SpeedEnvelope().ToString("0") + "  floor " + FloorSpeed.ToString("0") + "  thr " + (cntrl.mainThrottle * 100.0f).ToString("0") +
+                "  aoa " + (imodel.AoA(ControlUtils.PITCH) * Rad2Deg).ToString("0.0") + "  pcmd " + cntrl.pitch.ToString("+0.00;-0.00") +
+                "  puse " + pitch_use.ToString("+0.00;-0.00") + "  warp x" + TimeWarp.CurrentRate.ToString("0.#") + (estimate_held ? " held" : "") +
+                "  " + MinSpeedLog());
+        }
+
         /// <summary>Elevator at its nose-up stop for a second and the aircraft still sinking below the path.</summary>
         internal bool SinkingAtStop { get; private set; }
 
@@ -1798,8 +2088,8 @@ namespace ApproachAutopilot
         internal bool LowSpeed { get; private set; }
 
         /// <summary>
-        /// On the approach, after the Director has flown the frame. With APR on the throttle: says once when
-        /// the speed at DH was raised to the advised one, and raises it further when the elevator is at its
+        /// On the approach, after the Director has flown the frame. With APR on the throttle: says once that
+        /// the speed at DH is raised to the advised one, as the target gets there, and raises it further when the elevator is at its
         /// stop and the aircraft keeps sinking. Without: the low speed warning. Near the ground, sinking at
         /// the lift limit ends in a go-around.
         /// </summary>
@@ -1817,15 +2107,17 @@ namespace ApproachAutopilot
             else
                 stop_time = 0.0;
             SinkingAtStop = stop_time >= PitchLimitTime && vz <= stop_vz + StopSinkMargin && vz < desired_vspeed - StopSinkMargin;
+            HoldPitchReserve(cntrl, v, pilot_pitch, dt);
 
             if (apr_speed_control && min_speed_protect)
             {
-                if (!raised_warned && !vref_auto && min_speed_valid && vref < AdvisedSpeed - 0.5)
+                // said once, when the target comes down to it: far out the estimate is rough and still moves
+                if (!raised_warned && !vref_auto && min_speed_valid && vref < AdvisedSpeed - 0.5 && NearRaisedSpeed(TargetSpeed()))
                 {
                     raised_warned = true;
                     MessageManager.post_status_message("APR: speed at DH " + vref.ToString("0") + " below min speed - flying " + AdvisedSpeed.ToString("0"));
                     Debug.Log(Tag + "speed at DH " + vref.ToString("0") + " m/s below the advised " + AdvisedSpeed.ToString("0") +
-                        ": flying that (" + MinSpeedLog() + ", margin " + min_speed_margin.ToString("0") + "%)");
+                        ": flying that (spd " + v.ToString("0") + " m/s, " + MinSpeedLog() + ", margin " + min_speed_margin.ToString("0") + "%)");
                 }
                 if (SinkingAtStop)
                 {
@@ -2141,6 +2433,7 @@ namespace ApproachAutopilot
             DrawNumber("GS capture speed margin (%)", ref gs_speed_margin, "G3");
             DrawNumber("speed envelope decel (m/s2)", ref speed_decel, "G3");
             DrawNumber("min speed margin (%)", ref min_speed_margin, "G3");
+            DrawNumber("pitch reserve (%), 0 = off", ref pitch_reserve, "G3");
             min_speed_protect = GUILayout.Toggle(min_speed_protect, min_speed_protect ? "Min speed protection: on" :
                 "Min speed protection: off (advice only)", GUIStyles.toggleButtonStyle);
             low_go_around = GUILayout.Toggle(low_go_around, low_go_around ? "Sink near the ground: go around" :
