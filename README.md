@@ -1,3 +1,8 @@
+![Approach Autopilot](https://rjoande.github.io/headers/approach-autopilot.jpg)
+
+[![CKAN](https://img.shields.io/badge/CKAN-indexed-3fa34d?labelColor=1b2130)](https://github.com/KSP-CKAN/CKAN-meta/tree/master/ApproachAutopilot)
+[![Version](https://img.shields.io/github/v/release/Rjoande/ApproachAutopilot?include_prereleases&label=version&labelColor=1b2130&color=f2a541)](https://github.com/Rjoande/ApproachAutopilot/releases)
+
 # Approach Autopilot (APR)
 
 *Formerly AtmosphereApproach.*
