@@ -3,8 +3,6 @@
 [![CKAN](https://img.shields.io/badge/CKAN-indexed-3fa34d?labelColor=1b2130)](https://github.com/KSP-CKAN/CKAN-meta/tree/master/ApproachAutopilot)
 [![Version](https://img.shields.io/github/v/release/Rjoande/ApproachAutopilot?include_prereleases&label=version&labelColor=1b2130&color=f2a541)](https://github.com/Rjoande/ApproachAutopilot/releases)
 
-# Approach Autopilot (APR)
-
 *Formerly AtmosphereApproach.*
 
 This mod is an add-on for [AtmosphereAutopilot](https://github.com/Boris-Barboris/AtmosphereAutopilot) replicating an **APR** (ILS approach) mode: using reflection on [NavInstruments](https://github.com/linuxgurugamer/NavInstruments) for runway selection and flight parameters, the AP captures the localizer and the glideslope, and flies the approach down to the decision height, where it hands the plane back to you for the flare, the touchdown and the braking. Like the APR button on a general-aviation autopilot panel. With **Autoland** switched on it goes on to the runway instead: flare, touchdown, rollout on the centerline and braking. And on the wheels, where AtmosphereAutopilot does nothing, **Ground assist** keeps the aircraft straight on the take-off run and on the landing roll.
